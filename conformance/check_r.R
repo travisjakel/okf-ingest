@@ -262,3 +262,18 @@ DBI::dbDisconnect(rt$con, shutdown = TRUE)
 
 if (length(fails)) { cat("FAIL\n  ", paste(fails, collapse = "\n  "), "\n"); quit(status = 1) }
 cat("PASS — R binding conformant on all fixtures\n")
+
+# --- .okfstatus producer aliases (R/Python surface only) ----------------------
+exs <- jsonlite::fromJSON(file.path(here, "expected", "status_alias.json"), simplifyVector = FALSE)
+rsa <- okf_read(file.path(here, "bundles", exs$bundle))
+tsa <- okf_trust(rsa)
+for (pth in names(exs$status)) {
+  want <- exs$status[[pth]]; got <- tsa$status[tsa$path == pth]
+  chk(sprintf("status_alias.status[%s]", pth), if (is.na(got)) NULL else got, want)
+  chk(sprintf("status_alias.status_raw[%s]", pth), tsa$status_raw[tsa$path == pth], exs$status_raw[[pth]])
+}
+rsai <- okf_ingest(file.path(here, "bundles", exs$bundle))
+dsa <- okf_doctor(rsai$con)
+chk("status_alias.doctor.not_spec_paths", sort(dsa$issues$path[dsa$issues$rule == "status_not_spec_vocabulary"]),
+    unlist(exs$doctor_status_not_spec_paths))
+DBI::dbDisconnect(rsai$con, shutdown = TRUE)

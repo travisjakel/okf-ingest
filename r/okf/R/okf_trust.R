@@ -15,10 +15,35 @@
 # treated as absent and reported once as `info`.
 OKF_STATUS <- c("draft", "stable", "deprecated")
 
-.okf_status <- function(fm) {
+# `.okfstatus` -- a producer's declaration of how its OWN status vocabulary maps
+# onto the closed SPEC 5.4 lifecycle (the R_Files wiki: active/settled/open/
+# archived on ~390 concepts). Kept beside the pages like `.okfignore`: one file
+# at the bundle root, no cascade, `alias = spec` per line, `#` comments.
+# `status_raw` always keeps the value as written. A bundle without the file
+# reads exactly as before (2026-11-06).
+OKF_STATUS_ALIAS_FILE <- ".okfstatus"
+
+.okf_status_aliases <- function(root) {
+  if (is.null(root) || !nzchar(root)) return(character(0))
+  f <- file.path(root, OKF_STATUS_ALIAS_FILE)
+  if (!file.exists(f)) return(character(0))
+  out <- character(0)
+  for (ln in readLines(f, warn = FALSE, encoding = "UTF-8")) {
+    p <- trimws(ln)
+    if (!nzchar(p) || startsWith(p, "#") || !grepl("=", p, fixed = TRUE)) next
+    kv <- strsplit(p, "=", fixed = TRUE)[[1]]
+    a <- trimws(kv[1]); v <- trimws(paste(kv[-1], collapse = "="))
+    if (nzchar(a) && v %in% OKF_STATUS) out[a] <- v
+  }
+  out
+}
+
+.okf_status <- function(fm, aliases = character(0)) {
   s <- .s(fm$status)
   if (is.na(s)) return(NA_character_)
-  if (s %in% OKF_STATUS) s else NA_character_
+  if (s %in% OKF_STATUS) return(s)
+  if (length(aliases) && s %in% names(aliases)) return(unname(aliases[[s]]))
+  NA_character_
 }
 
 # A v0.2 family key whose VALUE is not the v0.2 shape. Producer extensions
@@ -128,6 +153,8 @@ OKF_STATUS <- c("draft", "stable", "deprecated")
 okf_trust <- function(rd, now = NULL) {
   ref <- if (is.null(now)) format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC") else now
   now_t <- .okf_instant(ref)
+  aliases <- if (identical(rd$source_kind, "dir") || is.null(rd$source_kind))
+    .okf_status_aliases(rd$root) else character(0)
   rows <- lapply(rd$concepts, function(c) {
     fm <- c$frontmatter
     vs <- .okf_verified(fm)
@@ -141,7 +168,7 @@ okf_trust <- function(rd, now = NULL) {
     sa_t <- .okf_instant(sa)
     data.frame(
       path = c$path,
-      status = .okf_status(fm),
+      status = .okf_status(fm, aliases),
       status_raw = .s(fm$status),
       stale_after = sa,
       is_stale = !is.na(sa_t) && !is.na(now_t) && now_t >= sa_t,

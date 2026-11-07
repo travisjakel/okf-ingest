@@ -116,7 +116,7 @@ okf_doctor <- function(con, now = NULL, stale_days = NULL) {
     if (is.na(raw) || !nzchar(raw)) next
     if (!is.na(nonres$status[i])) next
     val <- add(val, nonres$path[i], "info", "status_not_spec_vocabulary",
-               sprintf("status %s is not draft/stable/deprecated (SPEC 5.4); treated as absent", raw))
+               sprintf("status %s is not draft/stable/deprecated (SPEC 5.4); treated as absent (map it in the bundle-root .okfstatus to keep the lifecycle)", raw))
   }
 
   # The same collision, generalised: a v0.2 family key carrying something other

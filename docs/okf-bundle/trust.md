@@ -73,3 +73,28 @@ idea, and [validate](validate.md) for the hard rules that sit under all of this.
 [^okf-spec-v02]: OKF v0.2, sections 5 and 6
 [^trust-r]: okf_trust / okf_sources / okf_computations (R)
 [^trust-py]: The Python mirror
+
+## `.okfstatus` -- mapping a producer's own status vocabulary (0.13.2)
+
+SPEC 5.4 closes the lifecycle vocabulary at `draft / stable / deprecated`, and a consumer
+must not guess what `status: active` means. Producers do reuse the key though -- the
+R_Files wiki writes `active / settled / open / archived` on ~390 concepts -- and without a
+mapping every one of them reads as lifecycle-less, so the whole bundle looks unverified
+and never-stale at once.
+
+`.okfstatus` is the producer's own statement of the mapping, kept beside its pages like
+`.okfignore`: one file at the bundle root, no cascade, `alias = spec` per line, `#`
+comments. The trust readers (Python `okf.trust`, R `okf_trust()`) apply it when deriving
+`status`; `status_raw` always keeps the value as written; an alias whose right-hand side
+is not in the SPEC vocabulary is ignored; a value with no alias still reads as absent and
+`doctor` still reports it as `status_not_spec_vocabulary` (the message now points at this
+file). A bundle without `.okfstatus` reads exactly as before. The five-port core
+(`okf_validate`, hashes, links) is untouched; conformance fixture `bundles/status_alias`.
+
+```
+# .okfstatus
+active   = stable
+settled  = stable
+open     = draft
+archived = deprecated
+```

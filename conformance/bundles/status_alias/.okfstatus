@@ -1,0 +1,5 @@
+# fixture: producer vocabulary -> SPEC 5.4 lifecycle
+active = stable
+open = draft
+retired = deprecated
+bogus = nonsense

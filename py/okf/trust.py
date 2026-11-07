@@ -51,11 +51,49 @@ def family_misshaped(x) -> bool:
     return x is not None and not _maplist(x)
 
 
-def _status(fm: dict) -> Optional[str]:
+# `.okfstatus` -- a producer's declaration of how its OWN status vocabulary
+# maps onto the closed SPEC 5.4 lifecycle. The R_Files wiki writes
+# `status: active|settled|open|archived` on ~390 concepts; without a mapping the
+# consumer must treat every one as absent (which it did, correctly, until
+# 2026-11-06), and the bundle reads as 100% lifecycle-less. The mapping is the
+# PRODUCER's statement, kept beside its pages like `.okfignore`: one file at the
+# bundle root, no cascade, `alias = spec` per line, `#` comments. `status_raw`
+# always keeps the value as written, so nothing is lost. A bundle without the
+# file reads exactly as before.
+STATUS_ALIAS_FILE = ".okfstatus"
+
+
+def status_aliases(root: Optional[str]) -> dict:
+    """Parse a bundle's `.okfstatus` into {alias: spec}; {} when absent. A line
+    whose right-hand side is not in OKF_STATUS is ignored rather than mapped."""
+    if not root:
+        return {}
+    import os
+    f = os.path.join(root, STATUS_ALIAS_FILE)
+    if not os.path.isfile(f):
+        return {}
+    out = {}
+    with open(f, encoding="utf-8") as fh:
+        for ln in fh.read().splitlines():
+            p = ln.strip()
+            if not p or p.startswith("#") or "=" not in p:
+                continue
+            a, _, v = p.partition("=")
+            a, v = a.strip(), v.strip()
+            if a and v in OKF_STATUS:
+                out[a] = v
+    return out
+
+
+def _status(fm: dict, aliases: Optional[dict] = None) -> Optional[str]:
     s = fm.get("status") if isinstance(fm, dict) else None
     if not isinstance(s, str):
         return None
-    return s if s in OKF_STATUS else None
+    if s in OKF_STATUS:
+        return s
+    if aliases and s in aliases:
+        return aliases[s]
+    return None
 
 
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -142,6 +180,7 @@ def trust(b, now: Optional[str] = None) -> list:
     """
     ref = now or _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     now_t = instant(ref)
+    aliases = status_aliases(getattr(b, "root", None)) if getattr(b, "source_kind", "dir") == "dir" else {}
     out = []
     for c in b.concepts:
         fm = c.frontmatter or {}
@@ -161,7 +200,7 @@ def trust(b, now: Optional[str] = None) -> list:
         raw = fm.get("status")
         out.append({
             "path": c.path,
-            "status": _status(fm),
+            "status": _status(fm, aliases),
             "status_raw": raw if isinstance(raw, str) else None,
             "stale_after": sa,
             "is_stale": bool(sa_t and now_t and now_t >= sa_t),

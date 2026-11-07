@@ -249,3 +249,17 @@ cont.close()
 if fails:
     print("FAIL\n  " + "\n  ".join(fails)); sys.exit(1)
 print("PASS — Python binding conformant on all fixtures")
+
+# --- .okfstatus producer aliases (R/Python surface only) ----------------------
+exs = json.load(open(os.path.join(HERE, "expected", "status_alias.json")))
+bsa = okf.read_bundle(os.path.join(HERE, "bundles", exs["bundle"]))
+tsa = {r["path"]: r for r in _trust(bsa)}
+for pth, want in exs["status"].items():
+    check(f"status_alias.status[{pth}]", tsa[pth]["status"], want)
+for pth, want in exs["status_raw"].items():
+    check(f"status_alias.status_raw[{pth}]", tsa[pth]["status_raw"], want)
+csa, _ = okf.ingest(os.path.join(HERE, "bundles", exs["bundle"]))
+dsa = _doctor(csa)
+check("status_alias.doctor.not_spec_paths",
+      sorted(i["path"] for i in dsa["issues"] if i["rule"] == "status_not_spec_vocabulary"),
+      exs["doctor_status_not_spec_paths"])

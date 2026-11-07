@@ -1,0 +1,7 @@
+{
+  "_note": "R/Python surface only (trust is not part of the five-port core). `.okfstatus` at the bundle root maps a producer's own status vocabulary onto the SPEC 5.4 lifecycle; status_raw keeps the value as written; an alias whose target is not draft/stable/deprecated is ignored; a value with no alias stays absent and doctor still reports status_not_spec_vocabulary for it (2026-11-06, okf-ingest 0.13.2).",
+  "bundle": "status_alias",
+  "status": { "a.md": "stable", "b.md": null, "c.md": "deprecated" },
+  "status_raw": { "a.md": "active", "b.md": "weird", "c.md": "deprecated" },
+  "doctor_status_not_spec_paths": ["b.md"]
+}

@@ -127,7 +127,8 @@ def doctor(con, now: Optional[str] = None, stale_days: Optional[int] = None) -> 
     for r in nonres:
         if r[5] and not r[4]:
             _add(r[0], "info", "status_not_spec_vocabulary",
-                 f"status {r[5]} is not draft/stable/deprecated (SPEC 5.4); treated as absent")
+                 f"status {r[5]} is not draft/stable/deprecated (SPEC 5.4); treated as absent "
+                 f"(map it in the bundle-root .okfstatus to keep the lifecycle)")
 
     # The same collision, generalised: a v0.2 family key carrying something
     # other than the v0.2 shape. The R_Files wiki writes `sources: 3` (a count).
