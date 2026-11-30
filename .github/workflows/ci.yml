@@ -92,7 +92,10 @@ jobs:
 
   matlab:
     name: matlab
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest became 26.04 in November 2026 and setup-matlab cannot
+    # install MATLAB there ("not supported on ubuntu:resolute"), so the job
+    # failed in setup before reaching any of our code.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: matlab-actions/setup-matlab@v2
