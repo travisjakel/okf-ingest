@@ -530,7 +530,20 @@ okf ingest https://example.com/bundle.tar.gz --db kb.duckdb
 ```
 
 `validate` is CI-friendly (non-zero exit = non-conformant). The catalog is
-**portable across bindings** — ingest with R, query with Python, or vice-versa:
+**portable across bindings** — ingest with R, query with Python, or vice-versa.
+
+**Before you publish a catalog:** `okf_bundle.root` records the absolute path
+the bundle was read from, so a `.duckdb` built from a local directory names the
+machine and user that built it. The package reads the column back only to
+name things (the context header and the default HTML and graph titles use its
+last path segment), so it is safe to overwrite. The default `bundle_id` is a
+hash of the same path; pass `--id` to choose one. Overwrite the path first:
+
+```sql
+UPDATE okf_bundle SET root = 'my-bundle';
+```
+
+Ingest with R, query with Python:
 
 ```bash
 Rscript r/okf/bin/okf.R ingest ./bundle --db cat.duckdb   # R writes

@@ -6,7 +6,12 @@ queryable knowledge graph. Two versions of the same story:
 - [`post-r-bloggers.md`](post-r-bloggers.md) — R (for R-bloggers)
 - [`post-python.md`](post-python.md) — Python
 
-Every number and code block in the posts is from a **real run** against Christoph
+**The two drafts here are superseded** (June 2026, okf-ingest 0.5, OKF v0.1); the
+maintained posts are on the blog, <https://travisjakel.github.io/blog/>. The
+converters below are current: they write an OKF v0.3 bundle, checked with
+okf-ingest 0.14.2 (see "Reproduce").
+
+Every number and code block in the posts was from a **real run** against Christoph
 Molnar's [*Interpretable Machine Learning*](https://github.com/christophM/interpretable-ml-book)
 (CC BY-NC-SA): 47 Quarto chapters → a 49-concept OKF bundle (0 broken links,
 `doctor` 100/100), embedded into 1369 chunks, with a Shapley-value RAG query and
@@ -22,7 +27,7 @@ NC-licensed book, and this repo is Apache-2.0. Regenerate it from a fresh clone:
 
 ```bash
 git clone --depth 1 https://github.com/christophM/interpretable-ml-book src
-Rscript convert.R      # or: python convert.py   (both produce the same iml-okf/ bundle)
+Rscript convert.R      # or: python convert.py   (same bundle; on Windows R writes CRLF, and `okf diff` reports the two identical)
 okf ingest iml-okf --db iml.duckdb
 okf doctor iml-okf
 okf graph  iml-okf --out iml-graph.html

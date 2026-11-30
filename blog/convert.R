@@ -1,4 +1,4 @@
-# Convert the Interpretable ML book (Quarto .qmd chapters) into a minimal OKF bundle.
+# Convert the Interpretable ML book (Quarto .qmd chapters) into a minimal OKF v0.3 bundle.
 # Part -> chapters structure taken verbatim from the book's _quarto.yml.
 src <- "src/manuscript"; out <- "iml-okf"; ts <- "2025-04-13T00:00:00Z"
 unlink(out, recursive = TRUE); dir.create(out)
@@ -27,9 +27,11 @@ first_sentence <- function(body) {
   substr(sub("([.!?]).*$", "\\1", trimws(p[1])), 1, 200)
 }
 yqt <- function(s) paste0("\"", gsub("\"", "'", s), "\"")
+# OKF v0.3: `generated` says what produced the page and when (SPEC 5.2).
 fm <- function(type, title, desc) c("---", paste0("type: ", type),
   paste0("title: ", yqt(title)), paste0("description: ", yqt(desc)),
-  paste0("timestamp: ", ts), "tags: [interpretable-ml]", "---", "")
+  sprintf('generated: { by: "process:convert", at: "%s" }', ts),
+  "tags: [interpretable-ml]", "---", "")
 
 for (part in names(parts)) for (stub in parts[[part]]) {
   f <- file.path(src, paste0(stub, ".qmd")); if (!file.exists(f)) next
@@ -50,12 +52,16 @@ for (part in names(parts)) {
 }
 
 # index.md links to the parts (the parts link to chapters).
-ix <- c(fm("Index", "Interpretable Machine Learning",
-           "A Guide for Making Black Box Models Explainable - Christoph Molnar (CC BY-NC-SA)."),
+# The bundle-root index.md carries the bundle metadata (SPEC 8.1), not a `type`.
+ix <- c("---", 'okf_version: "0.3"', 'title: "Interpretable Machine Learning"',
+        paste0('description: "A Guide for Making Black Box Models Explainable, by Christoph Molnar. ',
+               'Use it for questions about interpretability methods."'),
+        "license: CC-BY-NC-SA-4.0", "---", "",
         "# Interpretable Machine Learning", "")
 for (part in names(parts)) ix <- c(ix, sprintf("- [%s](%s.md)", part, pslug(part)))
 writeLines(ix, file.path(out, "index.md"), useBytes = TRUE)
-writeLines(c("---","type: Log","title: \"Change log\"",paste0("timestamp: ", ts),"---","",
-             "# Change log","","- Converted from the Quarto sources of *Interpretable Machine Learning*."),
+# log.md has no frontmatter, and its `## ` headings are dates (SPEC 9).
+writeLines(c("# Change log", "", paste0("## ", substr(ts, 1, 10)),
+             "* **Creation**: converted from the Quarto sources of *Interpretable Machine Learning*."),
            file.path(out, "log.md"), useBytes = TRUE)
 cat("wrote", length(list.files(out, pattern = "\\.md$")), "OKF files\n")

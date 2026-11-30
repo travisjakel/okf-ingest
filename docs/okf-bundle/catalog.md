@@ -27,3 +27,8 @@ search](search.md), [incremental](incremental.md) re-runs, and
 [doctor](doctor.md). A catalog written by an older version gains the three
 bundle-metadata columns the first time a newer one ingests into it. The whole
 thing is [deterministic](determinism.md).
+
+One thing to know before publishing a catalog: `okf_bundle.root` holds the
+absolute path the bundle was read from, so a catalog built from a local
+directory names the machine and user that built it. Overwrite that value
+before the file leaves the machine.

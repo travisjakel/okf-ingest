@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convert the Interpretable ML book (Quarto .qmd chapters) into a minimal OKF bundle.
+"""Convert the Interpretable ML book (Quarto .qmd chapters) into a minimal OKF v0.3 bundle.
 Part -> chapters structure taken verbatim from the book's _quarto.yml."""
 import os, re, shutil
 
@@ -37,8 +37,10 @@ def first_sentence(body):
     return ""
 
 def fm(type_, title, desc):
+    # OKF v0.3: `generated` says what produced the page and when (SPEC 5.2).
     return ["---", f"type: {type_}", f"title: {yqt(title)}", f"description: {yqt(desc)}",
-            f"timestamp: {TS}", "tags: [interpretable-ml]", "---", ""]
+            f'generated: {{ by: "process:convert", at: "{TS}" }}',
+            "tags: [interpretable-ml]", "---", ""]
 
 def write(name, lines):
     with open(os.path.join(OUT, name), "w", encoding="utf-8", newline="\n") as fh:
@@ -59,10 +61,14 @@ for part, stubs in PARTS.items():
     links = [f"- [{s}]({s}.md)" for s in stubs]
     write(pslug(part) + ".md", fm("Part", part, f"Chapters in the {part} part.") + [f"# {part}", ""] + links)
 
-ix = fm("Index", "Interpretable Machine Learning",
-        "A Guide for Making Black Box Models Explainable - Christoph Molnar (CC BY-NC-SA).")
+# The bundle-root index.md carries the bundle metadata (SPEC 8.1), not a `type`.
+ix = ["---", 'okf_version: "0.3"', 'title: "Interpretable Machine Learning"',
+      'description: "A Guide for Making Black Box Models Explainable, by Christoph Molnar. '
+      'Use it for questions about interpretability methods."',
+      "license: CC-BY-NC-SA-4.0", "---", ""]
 ix += ["# Interpretable Machine Learning", ""] + [f"- [{p}]({pslug(p)}.md)" for p in PARTS]
 write("index.md", ix)
-write("log.md", ["---", "type: Log", 'title: "Change log"', f"timestamp: {TS}", "---", "",
-                 "# Change log", "", "- Converted from the Quarto sources of *Interpretable Machine Learning*."])
+# log.md has no frontmatter, and its `## ` headings are dates (SPEC 9).
+write("log.md", ["# Change log", "", "## " + TS[:10],
+                 "* **Creation**: converted from the Quarto sources of *Interpretable Machine Learning*."])
 print("wrote", len([f for f in os.listdir(OUT) if f.endswith(".md")]), "OKF files")

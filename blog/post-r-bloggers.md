@@ -1,3 +1,11 @@
+> **This draft is superseded.** It was written in June 2026 against okf-ingest
+> 0.5 and OKF v0.1, and its inline converter does not produce a bundle that
+> okf-ingest 0.14 (OKF v0.3) reads the way the text says: as written it emits no
+> `description` and puts frontmatter on `log.md`. The maintained version of this
+> post is on the blog, <https://travisjakel.github.io/blog/>, and the converters
+> next to this file ([`convert.R`](convert.R), [`convert.py`](convert.py)) do
+> write a v0.3 bundle. Kept for history.
+
 ---
 title: "Turn a whole book into a queryable knowledge graph with okf-ingest (in R)"
 author: "Travis Jakel"
