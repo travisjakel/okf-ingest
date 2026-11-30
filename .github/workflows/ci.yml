@@ -92,13 +92,17 @@ jobs:
 
   matlab:
     name: matlab
-    # Pinned: ubuntu-latest became 26.04 in November 2026 and setup-matlab cannot
-    # install MATLAB there ("not supported on ubuntu:resolute"), so the job
-    # failed in setup before reaching any of our code.
+    # Pinned image: ubuntu-latest became 26.04 in November 2026 and setup-matlab
+    # reports MATLAB "is not supported on ubuntu:resolute".
+    # Pinned release: on 2026-11-30 the installer download for the default
+    # (latest, R2026b) failed three times running, on 26.04 and on 24.04, before
+    # any of our code ran. R2026a is the release before it.
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: matlab-actions/setup-matlab@v2
+        with:
+          release: R2026a
       - name: Conformance suite (MATLAB)
         uses: matlab-actions/run-command@v2
         with:
