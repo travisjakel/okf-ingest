@@ -117,6 +117,9 @@ def main(argv=None):
         p.print_help(); return 2
 
     if a.cmd == "validate":
+        if not os.path.isdir(a.bundle):
+            print(f"validate: not a bundle directory: {a.bundle}", file=sys.stderr)
+            return 2
         b = okf.read_bundle(a.bundle, untyped=a.untyped)
         val = okf.validate(b)
         nerr = sum(1 for f in val if f["severity"] == "error")

@@ -676,6 +676,11 @@ def read_bundle(root: str, bundle_id: Optional[str] = None, source_kind: str = "
     file is reported as `untyped_concept`."""
     if untyped not in ("skip", "keep"):
         raise ValueError('untyped must be "skip" or "keep"')
+    # A path that is not a directory is not an empty bundle. Without this,
+    # os.walk() yields nothing, every count is zero, and a validator pointed at
+    # a mistyped path reports "conformant" and exits 0.
+    if not os.path.isdir(root):
+        raise NotADirectoryError(f"not a bundle directory: {root}")
     root = os.path.realpath(root).replace("\\", "/")
     files = []
     all_files = set()

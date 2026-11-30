@@ -391,5 +391,9 @@ chk("fallback_gate.broken_reference", as.integer(sum(rcg$n[rcg$rule == "broken_r
 DBI::dbDisconnect(rg$con, shutdown = TRUE)
 unlink(t2, recursive = TRUE)
 
+# A path that is not a directory is an error, never an empty conformant bundle.
+chk("missing_dir.raises", inherits(tryCatch(okf_read(file.path(here, "bundles", "no_such_bundle")),
+                                            error = function(e) e), "error"), TRUE)
+
 if (length(fails)) { cat("FAIL\n  ", paste(fails, collapse = "\n  "), "\n"); quit(status = 1) }
 cat("PASS — R binding conformant on all fixtures\n")

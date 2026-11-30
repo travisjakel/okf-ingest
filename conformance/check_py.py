@@ -366,6 +366,16 @@ check("fallback_gate.broken_reference", rcf.get("broken_reference", 0),
 cf.close()
 shutil.rmtree(_t2, ignore_errors=True)
 
+# A path that is not a directory is an error, never an empty conformant bundle.
+try:
+    okf.read_bundle(os.path.join(HERE, "bundles", "no_such_bundle"))
+    check("missing_dir.raises", False, True)
+except NotADirectoryError:
+    pass
+from okf.cli import main as _cli_main  # noqa: E402
+check("missing_dir.validate_exit_code",
+      _cli_main(["validate", os.path.join(HERE, "bundles", "no_such_bundle")]), 2)
+
 if fails:
     print("FAIL\n  " + "\n  ".join(fails)); sys.exit(1)
 print("PASS — Python binding conformant on all fixtures")

@@ -1,3 +1,11 @@
+# okf 0.14.2
+
+* Python binding only: `read_bundle()` on a path that is not a directory
+  returned an empty bundle, so `okf validate <mistyped path>` printed
+  "conformant: True" and exited 0. It now raises `NotADirectoryError`, and the
+  CLI exits 2. The R binding always stopped here. An old defect, not a 0.14
+  regression. No change to R, Rust, C++ or MATLAB beyond the version number.
+
 # okf 0.14.1
 
 * **`okf_search(current_only = TRUE)` dropped every concept that has no
