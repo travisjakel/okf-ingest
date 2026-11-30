@@ -2,8 +2,10 @@
 
 Mirrors the R reference binding (r/okf/R/okf.R) and writes a byte-compatible
 DuckDB catalog against the same schema (schema/catalog.sql), so a bundle
-ingested by either language yields the same catalog. Implements OKF v0.2
-permissive consumption: never rejects a bundle for recommended-field issues.
+ingested by either language yields the same catalog. Implements OKF v0.3
+(open-knowledge-format/open-knowledge-format SPEC.md), with the fallbacks the
+spec allows for bundles that declare 0.2 or earlier. Permissive consumption:
+a bundle is never rejected, only reported on.
 
 Public API:
     read_bundle(root)            -> Bundle (concepts + raw links)
@@ -152,8 +154,36 @@ class _OKFLoader(yaml.SafeLoader):
        them, and the Rust, C++ and MATLAB bindings are all 1.2 or raw-text. A
        frontmatter value like `name: off` therefore used to mean different
        things in different bindings — see the `yaml_scalars` fixture.
+    3. A mapping that repeats a key is refused (SPEC 4: "Producers MUST NOT
+       write duplicate keys. Consumers MAY reject"). PyYAML keeps the last
+       value, R's yaml raises, rapidyaml keeps both: rejecting is the only
+       reading five parsers can share, and it applies at every mapping level.
     """
-    pass
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            # A merge key (`<<`) is not a key of this mapping: the parent
+            # constructor flattens it, and the mapping's own keys may override
+            # what it brings in. Only the keys written here can repeat.
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue
+            key = self.construct_object(key_node, deep=True)
+            # Compare type and value: in Python 1 == 1.0 == True, and those are
+            # three different YAML keys.
+            ident = (type(key).__name__, key)
+            try:
+                dup = ident in seen
+            except TypeError:
+                continue
+            if dup:
+                raise DuplicateKey(str(key))
+            seen.add(ident)
+        return super().construct_mapping(node, deep=deep)
+
+
+class DuplicateKey(Exception):
+    """A frontmatter mapping repeats a key (SPEC 4)."""
 
 
 # YAML 1.2 core schema booleans. The 1.1 set (y/Y/yes/n/N/no/on/off and case
@@ -177,7 +207,16 @@ for _c in "tTfF":
 # now emit "+00:00", so a trailing-Z-only pattern rejected 44 of 44 conformant
 # concepts. A bare local datetime still fails: the offset is the point.
 _ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:?\d{2})$")
+# SPEC 5 (v0.3): the other valid form is an RFC 3339 full-date, which means the
+# start of that day in UTC.
+_DATE_ONLY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _LINK = re.compile(r"\]\(\s*([^)\s]+)")
+# A link reference definition, `[label]: target` (CommonMark). The label may not
+# start with `^`: that is a footnote definition (SPEC 5.1), not a link.
+_REFDEF = re.compile(r"^ {0,3}\[([^\]^][^\]]*)\]:[ \t]*<?([^\s<>]+)>?")
+_VERSION = re.compile(r"^([0-9]+)(?:\.([0-9]+))?")
+_WSRUN = re.compile(r"[ \t\n]+")
+_HEX2 = re.compile(r"^[0-9A-Fa-f]{2}$")
 _WIKILINK = re.compile(r"\[\[([^\]]+)\]\]")
 _SCHEME = re.compile(r"^[a-zA-Z][a-zA-Z0-9+.-]*:")
 _WS = re.compile(r"\s")
@@ -186,7 +225,8 @@ _WS = re.compile(r"\s")
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS okf_bundle (bundle_id TEXT PRIMARY KEY, root TEXT,
   okf_version TEXT, source_kind TEXT, ingested_at TEXT, n_concepts INTEGER,
-  n_conformant INTEGER, conformant BOOLEAN);
+  n_conformant INTEGER, conformant BOOLEAN,
+  title TEXT, description TEXT, license TEXT);
 CREATE TABLE IF NOT EXISTS okf_concept (bundle_id TEXT, path TEXT, reserved BOOLEAN,
   type TEXT, title TEXT, description TEXT, resource TEXT, tags TEXT, timestamp TEXT,
   body TEXT, frontmatter TEXT, parse_error TEXT, content_hash TEXT,
@@ -240,6 +280,36 @@ class Bundle:
     files: set = field(default_factory=set)
     # Bundle-relative paths excluded by `.okfignore` (see IGNORE_FILE).
     ignored: list = field(default_factory=list)
+    # `.md` files that are not concepts under SPEC 3.2: no frontmatter, or no
+    # non-empty `type`. Skipped, reported as `not_a_concept`, never an error.
+    not_concepts: list = field(default_factory=list)
+    # Every directory that holds a file. A link to one is valid (SPEC 6.1).
+    dirs: set = field(default_factory=set)
+    # SPEC 8.1 bundle metadata, from the bundle-root index.md frontmatter.
+    title: Optional[str] = None
+    description: Optional[str] = None
+    license: Optional[str] = None
+
+    @property
+    def root_fallback(self) -> bool:
+        return root_fallback(self.okf_version)
+
+
+def root_fallback(okf_version) -> bool:
+    """SPEC 6.2 / 12.1: a bundle that declares `okf_version` 0.2 or earlier, or
+    no version, may have a bare path field resolved from the bundle root. A
+    bundle that declares 0.3 or later may not: there a bare path is relative to
+    its own file, and one that does not resolve that way is missing.
+
+    Reads the leading `<major>` or `<major>.<minor>` digits, so `0.3.1` and
+    `1.0-rc1` are 0.3 and 1.0. A missing minor counts as 0. A value that does
+    not start with a digit counts as undeclared."""
+    if okf_version is None:
+        return True
+    m = _VERSION.match(str(okf_version).strip(" \t\r\n"))
+    if not m:
+        return True
+    return (int(m.group(1)), int(m.group(2) or 0)) <= (0, 2)
 
 
 def _s(x):
@@ -260,11 +330,17 @@ def _ts(meta: dict):
 
 
 def parse_file(path: str) -> dict:
-    with open(path, "r", encoding="utf-8") as fh:
+    # errors="replace": one file that is not valid UTF-8 must not stop the read
+    # of a whole bundle. Its bad bytes become U+FFFD and it is read like any other.
+    with open(path, "r", encoding="utf-8", errors="replace") as fh:
         # splitlines() (not split("\n")) matches R's readLines(): it strips the
         # EOL — including a trailing newline and CR in CRLF — so the body and
         # its content_hash are identical across the two bindings.
         raw = fh.read().splitlines()
+    # A UTF-8 byte order mark is not content. Left in, it hides the opening
+    # `---`, so a file with real frontmatter reads as having none.
+    if raw and raw[0].startswith("\ufeff"):
+        raw[0] = raw[0][1:]
     txt = "\n".join(raw)
     i = 0
     while i < len(raw) and raw[i].strip() == "":
@@ -281,9 +357,15 @@ def parse_file(path: str) -> dict:
     body = "\n".join(raw[close + 1:]) if close < len(raw) - 1 else ""
     try:
         meta = yaml.load(fm, Loader=_OKFLoader)
+    except DuplicateKey:
+        return {"meta": None, "body": body, "err": "duplicate_key"}
     except Exception:
-        meta = None
-    if meta is None or not isinstance(meta, dict):
+        return {"meta": None, "body": body, "err": "yaml_parse_error"}
+    if meta is None:
+        # An empty block (an opening `---` directly followed by the closing
+        # one) is an empty mapping: no type, so not a concept, and no error.
+        meta = {}
+    if not isinstance(meta, dict):
         return {"meta": None, "body": body, "err": "yaml_parse_error"}
     return {"meta": meta, "body": body, "err": None}
 
@@ -334,8 +416,42 @@ def _mask_fences(body: str) -> str:
     return "\n".join(lines)
 
 
+def _ascii_lower(s: str) -> str:
+    """Lowercase A-Z only. Unicode case folding differs between the five
+    bindings' standard libraries; ASCII folding is the part they share."""
+    return "".join(chr(ord(ch) + 32) if "A" <= ch <= "Z" else ch for ch in s)
+
+
+def _label(s: str) -> str:
+    return _ascii_lower(_WSRUN.sub(" ", s).strip(" "))
+
+
 def extract_links(body: str) -> list:
-    return _LINK.findall(_mask_fences(body))
+    """Link targets in a body, fenced code masked: inline `[text](target)` links
+    in document order, then reference-style links (SPEC 6.1: "reference-style
+    links" are links) in definition order.
+
+    A reference-style link is counted once per DEFINITION that the body uses,
+    not once per use: `[text][label]`, `[label][]` and `[label]` all point at
+    the one `[label]: target` line. A definition is used when `[label]` occurs
+    anywhere outside the definition lines, labels compared case-insensitively
+    (ASCII) with whitespace collapsed. The first definition of a label wins."""
+    masked = _mask_fences(body)
+    out = _LINK.findall(masked)
+    defs, seen, rest = [], set(), []
+    for ln in masked.split("\n"):
+        m = _REFDEF.match(ln)
+        if m:
+            lab = _label(m.group(1))
+            if lab and lab not in seen:
+                seen.add(lab)
+                defs.append((lab, m.group(2)))
+        else:
+            rest.append(ln)
+    if defs:
+        hay = _ascii_lower(_WSRUN.sub(" ", "\n".join(rest)))
+        out += [tgt for lab, tgt in defs if "[" + lab + "]" in hay]
+    return out
 
 
 def extract_wikilinks(body: str) -> list:
@@ -391,38 +507,88 @@ def resolve_wiki(ref: str, idx: dict, known: set) -> Optional[str]:
     return None
 
 
-def _norm(p: str) -> str:
+def _norm(p: str) -> Optional[str]:
+    """Normalise a bundle-relative path. Returns None when `..` climbs out of
+    the bundle root: SPEC 6 calls such a target external, and a consumer must
+    not read it from the local file system."""
     out = []
-    for s in p.replace("\\", "/").split("/"):
-        if s in ("", "."):
+    for seg in p.replace("\\", "/").split("/"):
+        if seg in ("", "."):
             continue
-        if s == "..":
-            if out:
-                out.pop()
+        if seg == "..":
+            if not out:
+                return None
+            out.pop()
             continue
-        out.append(s)
+        out.append(seg)
     return "/".join(out)
 
 
 def _is_external(raw: str) -> bool:
-    return bool(_SCHEME.match(raw.split("#", 1)[0]))
-
-
-def resolve_link(raw: str, src_rel: str, known: set) -> Optional[str]:
     t = raw.split("#", 1)[0]
+    return bool(_SCHEME.match(t)) or t.startswith("//")
+
+
+def _unquote(t: str) -> str:
+    """Percent-decode a URI reference (SPEC 6: targets are RFC 3986 references,
+    so `my%20concept.md` names the file `my concept.md`). The decoded bytes are
+    read as UTF-8; a `%` not followed by two hex digits is left as written."""
+    if "%" not in t:
+        return t
+    raw = t.encode("utf-8")
+    bs = bytearray()
+    i = 0
+    while i < len(raw):
+        if raw[i] == 0x25 and _HEX2.match(raw[i + 1:i + 3].decode("latin-1")):
+            bs.append(int(raw[i + 1:i + 3].decode("ascii"), 16))
+            i += 3
+        else:
+            bs.append(raw[i])
+            i += 1
+    return bs.decode("utf-8", errors="replace")
+
+
+def _target_path(raw: str, src_rel: str) -> tuple:
+    """Where a link target or path field value points, by the one rule of SPEC 6:
+    a leading `/` resolves from the bundle root, anything else from the
+    directory of the file that contains it.
+
+    Returns (path, state). state is "self" for a bare `#fragment`, "external"
+    when the value leaves the bundle root, otherwise "path" with the normalised
+    bundle-relative path ("" is the bundle root itself)."""
+    t = _unquote(raw.split("#", 1)[0])
+    if t == "":
+        return None, "self"
     if t.startswith("/"):
         cand = t[1:]
     else:
         d = os.path.dirname(src_rel)
         cand = t if d == "" else f"{d}/{t}"
-    cand = _norm(cand)
-    return cand if cand in known else None
+    p = _norm(cand)
+    if p is None:
+        return None, "external"
+    return p, "path"
+
+
+def _classify(path: str, known, files, dirs) -> str:
+    if path in known:
+        return "concept"
+    if path in files:
+        return "file"
+    if path == "" or path in dirs:
+        return "dir"
+    return "missing"
+
+
+def resolve_link(raw: str, src_rel: str, known: set) -> Optional[str]:
+    p, state = _target_path(raw, src_rel)
+    return p if state == "path" and p in known else None
 
 
 def fm_paths(fm: Optional[dict]) -> list:
-    """Path-valued frontmatter fields (SPEC 6.2): `resource`, `sources[].resource`,
-    `computation`, `executor.resource`, `attester.resource`. Fixed order, so the
-    edge list stays deterministic."""
+    """Path fields (SPEC 6.2): `resource`, `computation`, `executor.resource`,
+    `attester.resource`, `sources[].resource` and `superseded_by` (v0.3, SPEC
+    5.4). Fixed order, so the edge list stays deterministic."""
     if not fm:
         return []
     out = []
@@ -453,6 +619,7 @@ def fm_paths(fm: Optional[dict]) -> list:
         for src in ss:
             if isinstance(src, dict):
                 push("source", src.get("resource"))
+    push("superseded_by", fm.get("superseded_by"))
     return out
 
 
@@ -463,31 +630,52 @@ def _is_scope(raw: str) -> bool:
     return bool(_WS.search(raw))
 
 
-def resolve_path(raw: str, src_rel: str, targets) -> tuple:
-    """Resolve a path-valued frontmatter field. Applies the SPEC 6.2 reading
-    first (a leading "/" is bundle-relative, otherwise relative to the concept's
-    own directory); if that finds nothing, falls back to the bundle root. The
-    fallback exists because the reference bundles write root-relative paths
-    WITHOUT the leading slash -- all 12 frontmatter paths in upstream's
-    acme_retail resolve that way and none resolve the spec-literal way -- and a
-    consumer is required to be permissive (SPEC 11).
+def resolve_path(raw: str, src_rel: str, targets, fallback: bool = True,
+                 dirs=None) -> tuple:
+    """Resolve a path field. SPEC 6 first: a leading "/" is from the bundle
+    root, anything else from the directory of the concept's own file. If that
+    names nothing and `fallback` is set, try the bundle root.
 
-    Returns (path_or_None, how) where how is "spec", "root" or None."""
-    t = raw.split("#", 1)[0]
-    if t.startswith("/"):
-        spec = _norm(t[1:])
-    else:
-        d = os.path.dirname(src_rel)
-        spec = _norm(t if d == "" else f"{d}/{t}")
-    if spec in targets:
+    The fallback is the v0.2 reading. Upstream's v0.2 reference bundles wrote
+    root-relative paths WITHOUT the leading slash (12 of 12 in acme_retail), so
+    v0.3 keeps it for a bundle that declares `okf_version` 0.2 or earlier, or
+    no version, and for no other (SPEC 6.2, 12.1). Pass
+    `fallback=bundle.root_fallback`.
+
+    Returns (path_or_None, how): how is "spec", "root", "external" (the value
+    leaves the bundle root) or None (it names nothing)."""
+    dirs = dirs or ()
+
+    def found(p):
+        return p is not None and (p in targets or p == "" or p in dirs)
+
+    spec, state = _target_path(raw, src_rel)
+    if state == "self":
+        return None, None
+    if state == "external":
+        return None, "external"
+    if found(spec):
         return spec, "spec"
-    root = _norm(t[1:] if t.startswith("/") else t)
-    if root in targets:
-        return root, "root"
+    t = _unquote(raw.split("#", 1)[0])
+    if fallback and not t.startswith("/"):
+        root = _norm(t)
+        if found(root):
+            return root, "root"
     return None, None
 
 
-def read_bundle(root: str, bundle_id: Optional[str] = None, source_kind: str = "dir") -> Bundle:
+def read_bundle(root: str, bundle_id: Optional[str] = None, source_kind: str = "dir",
+                untyped: str = "skip") -> Bundle:
+    """Read a bundle directory.
+
+    `untyped` says what to do with a `.md` file that has no frontmatter or no
+    non-empty `type`. "skip" (the default) is OKF: the file is not a concept
+    (SPEC 3.2). "keep" reads it as a concept anyway, with no type -- an
+    okf-ingest extension for a notes vault or any directory of markdown that was
+    never written as OKF, where "skip" would leave nothing to read. Each kept
+    file is reported as `untyped_concept`."""
+    if untyped not in ("skip", "keep"):
+        raise ValueError('untyped must be "skip" or "keep"')
     root = os.path.realpath(root).replace("\\", "/")
     files = []
     all_files = set()
@@ -511,14 +699,28 @@ def read_bundle(root: str, bundle_id: Optional[str] = None, source_kind: str = "
             rel = os.path.relpath(f, root).replace("\\", "/")
             (ign.append(rel) if is_ignored(rel, rules) else keep.append(f))
         files = keep
-    concepts = []
+    concepts, not_concepts = [], []
     for f in files:
         rel = os.path.relpath(f, root).replace("\\", "/")
         p = parse_file(f)
         meta = p["meta"] or {}
+        reserved = os.path.basename(f) in RESERVED
+        typ = _s(meta.get("type"))
+        if typ is not None and typ.strip() == "":
+            typ = None
+        # SPEC 3.2: a `.md` file with no frontmatter, or with no non-empty
+        # `type`, is not a concept. It is skipped -- it stays in the file set,
+        # so a link to it still resolves -- and it does not affect conformance.
+        # A block that is present but does not parse is a different thing: that
+        # is a conformance error (SPEC 11.1) and stays in, carrying its error.
+        if not reserved and typ is None and p["err"] in (None, "no_frontmatter"):
+            if untyped == "skip":
+                not_concepts.append(rel)
+                continue
+            p["err"] = None
         concepts.append(Concept(
-            path=rel, reserved=os.path.basename(f) in RESERVED,
-            type=_s(meta.get("type")), title=_s(meta.get("title")),
+            path=rel, reserved=reserved,
+            type=typ, title=_s(meta.get("title")),
             description=_s(meta.get("description")), resource=_s(meta.get("resource")),
             tags=meta.get("tags"), timestamp=_s(_ts(meta)),
             body=p["body"], frontmatter=p["meta"], parse_error=p["err"],
@@ -526,24 +728,35 @@ def read_bundle(root: str, bundle_id: Optional[str] = None, source_kind: str = "
             wikilinks_raw=extract_wikilinks(p["body"]),
             content_hash=hashlib.sha1(p["body"].encode("utf-8")).hexdigest()))
     known = {c.path for c in concepts}
+    dirs = set()
+    for fp in all_files:
+        parts = fp.split("/")[:-1]
+        for k in range(len(parts)):
+            dirs.add("/".join(parts[:k + 1]))
     idx = [c for c in concepts if c.path == "index.md"]
-    okf_version = _s((idx[0].frontmatter or {}).get("okf_version")) if idx else None
+    imeta = (idx[0].frontmatter or {}) if idx else {}
+    okf_version = _s(imeta.get("okf_version"))
     if bundle_id is None:
         bundle_id = hashlib.sha1(root.encode("utf-8")).hexdigest()
     return Bundle(bundle_id, root, okf_version, source_kind, concepts, known,
-                  all_files, sorted(ign))
+                  all_files, sorted(ign), sorted(not_concepts), dirs,
+                  _s(imeta.get("title")), _s(imeta.get("description")),
+                  _s(imeta.get("license")))
 
 
 def links(b: Bundle) -> list:
-    """Three edge sources, in this order: markdown links, [[wikilink]] references,
-    and the path-valued frontmatter fields of SPEC 6.2. The last group carries the
+    """Three edge sources, in this order: markdown links (inline and
+    reference-style), [[wikilink]] references, and the path fields of SPEC 6.2.
+    Wikilinks are an okf-ingest extension -- SPEC 6.1 says they "are not links in
+    OKF" -- and carry `kind = "wikilink"` so a consumer can leave them out. The last group carries the
     derivation and execution edges, which appear nowhere in the body: on upstream
     acme_retail they are 12 edges against 30 body edges, and without them "what
     depends on this policy" is answerable only from the directory index.
 
     `target` says what the reference points at: "concept" (the only case that
     forms a graph edge), "file" (a real non-concept file in the bundle, such as
-    an attester .py -- present, so not broken), "scope" (a SPEC 5.1 scope
+    an attester .py -- present, so not broken), "dir" (a directory of the
+    bundle, which an index entry links to on purpose), "scope" (a SPEC 5.1 scope
     descriptor, not a path at all), or "missing"."""
     out = []
     idx = _wiki_index(b.concepts)
@@ -552,11 +765,14 @@ def links(b: Bundle) -> list:
         for raw in c.links_raw:
             if _is_external(raw):
                 continue
-            dst = resolve_link(raw, c.path, b.known)
-            if dst is not None:
-                tgt = "concept"
-            else:
-                tgt = "file" if resolve_path(raw, c.path, targets)[0] else "missing"
+            p, state = _target_path(raw, c.path)
+            if state != "path":
+                # A bare `#fragment` points at its own page, and a target that
+                # leaves the bundle root is external (SPEC 6): neither is an
+                # edge, and neither is broken.
+                continue
+            tgt = _classify(p, b.known, targets, b.dirs)
+            dst = p if tgt == "concept" else None
             out.append({"src_path": c.path, "dst_raw": raw, "dst_path": dst,
                         "resolved": dst is not None, "kind": "body", "target": tgt})
         for raw in c.wikilinks_raw:
@@ -565,6 +781,7 @@ def links(b: Bundle) -> list:
                         "resolved": dst is not None, "kind": "wikilink",
                         "target": "concept" if dst is not None else "missing"})
     # Frontmatter edges are appended last, so body-link ordering is untouched.
+    fb = b.root_fallback
     for c in b.concepts:
         for fp in fm_paths(c.frontmatter):
             raw, kind = fp["raw"], fp["kind"]
@@ -574,48 +791,68 @@ def links(b: Bundle) -> list:
                 out.append({"src_path": c.path, "dst_raw": raw, "dst_path": None,
                             "resolved": False, "kind": kind, "target": "scope"})
                 continue
-            path, _how = resolve_path(raw, c.path, targets)
+            path, how = resolve_path(raw, c.path, targets, fb, b.dirs)
+            if how == "external":
+                continue
             if path is None:
                 out.append({"src_path": c.path, "dst_raw": raw, "dst_path": None,
                             "resolved": False, "kind": kind, "target": "missing"})
                 continue
-            is_concept = path in b.known
+            tgt = _classify(path, b.known, targets, b.dirs)
             out.append({"src_path": c.path, "dst_raw": raw,
-                        "dst_path": path if is_concept else None,
-                        "resolved": is_concept, "kind": kind,
-                        "target": "concept" if is_concept else "file"})
+                        "dst_path": path if tgt == "concept" else None,
+                        "resolved": tgt == "concept", "kind": kind, "target": tgt})
     return out
 
 
+def _ts_ok(x) -> bool:
+    return isinstance(x, str) and bool(_ISO.match(x) or _DATE_ONLY.match(x))
+
+
 def validate(b: Bundle) -> list:
+    """Findings for a bundle. Errors are exactly the conformance failures SPEC
+    11.1 names: a frontmatter block that is not a YAML mapping with unique keys,
+    and a reserved file that breaks section 8 or 9. Everything else is a
+    warning or an info note."""
     out = []
     def add(path, sev, rule, msg):
         out.append({"path": path, "severity": sev, "rule": rule, "message": msg})
+    for p in b.not_concepts:
+        add(p, "warn", "not_a_concept",
+            "no frontmatter or no non-empty type, so not a concept (SPEC 3.2); "
+            "skipped. List it in .okfignore to say so on purpose")
     for c in b.concepts:
         if c.reserved:
+            _validate_reserved(c, add)
+            continue
+        if c.parse_error == "duplicate_key":
+            add(c.path, "error", "duplicate_key",
+                "frontmatter repeats a key; keys must be unique (SPEC 4)")
             continue
         if c.parse_error is not None:
             add(c.path, "error", "frontmatter_unparseable",
-                f"no parseable frontmatter ({c.parse_error})")
+                f"frontmatter does not parse as a YAML mapping ({c.parse_error})")
             continue
-        if not c.type:
-            add(c.path, "error", "missing_type", "frontmatter has no non-empty type")
+        if c.type is None:
+            add(c.path, "warn", "untyped_concept",
+                "no non-empty type; read as a concept only because untyped = keep "
+                "(not a concept under SPEC 3.2)")
         if c.title is None:
             add(c.path, "warn", "missing_title", "recommended field title absent")
         if c.description is None:
             add(c.path, "warn", "missing_description", "recommended field description absent")
         if c.timestamp is None:
             add(c.path, "warn", "missing_timestamp", "recommended field timestamp absent")
-        elif not _ISO.match(c.timestamp):
+        elif not _ts_ok(c.timestamp):
             add(c.path, "warn", "timestamp_not_iso8601", f"timestamp not ISO-8601: {c.timestamp}")
     lk_all = links(b)
     for lk in lk_all:
-        if lk["target"] in ("concept", "scope"):
+        if lk["target"] in ("concept", "scope", "dir"):
             continue
         raw = lk["dst_raw"]
         if lk["target"] == "file":
             # The target exists, it is simply not a concept (an attester .py, a
-            # computation .sql). SPEC 6.2 and 6.3 expect exactly this; not a defect.
+            # computation .sql, a README). SPEC 3.2 and 6.1 expect exactly this.
             add(lk["src_path"], "info", "non_concept_target",
                 f"reference resolves to a non-concept file: {raw}")
         elif lk["kind"] in ("body", "wikilink"):
@@ -623,21 +860,22 @@ def validate(b: Bundle) -> list:
         else:
             add(lk["src_path"], "warn", "broken_reference",
                 f"unresolved {lk['kind']} path: {raw}")
-    # A frontmatter path that resolves only against the bundle root, though SPEC
-    # 6.2 reserves that meaning for a leading slash. Reported so a producer can
-    # fix it; consumed regardless, because a consumer must be permissive (SPEC 11).
+    # A path field that resolves only against the bundle root. Only a bundle that
+    # declares 0.2 or earlier (or nothing) gets here: SPEC 6.2 keeps that reading
+    # as a fallback for it, and a 0.3 bundle's bare path is simply missing.
     _targets = b.files or b.known
-    for c in b.concepts:
-        for fp in fm_paths(c.frontmatter):
-            raw, kind = fp["raw"], fp["kind"]
-            if _is_external(raw) or (kind == "source" and _is_scope(raw)):
-                continue
-            if raw.startswith("/"):
-                continue
-            if resolve_path(raw, c.path, _targets)[1] == "root":
-                add(c.path, "info", "path_root_relative",
-                    f"{kind} path resolves against the bundle root, not the concept "
-                    f"directory; SPEC 6.2 reserves that for a leading slash: {raw}")
+    if b.root_fallback:
+        for c in b.concepts:
+            for fp in fm_paths(c.frontmatter):
+                raw, kind = fp["raw"], fp["kind"]
+                if _is_external(raw) or (kind == "source" and _is_scope(raw)):
+                    continue
+                if raw.startswith("/"):
+                    continue
+                if resolve_path(raw, c.path, _targets, True, b.dirs)[1] == "root":
+                    add(c.path, "info", "path_root_relative",
+                        f"{kind} path resolves only from the bundle root, through the "
+                        f"v0.2 fallback; write it as /{raw} (SPEC 6.2)")
     # orphan concepts (Karpathy-style lint): non-reserved, parseable, no inbound link
     inbound = {lk["dst_path"] for lk in lk_all if lk["resolved"]}
     for c in b.concepts:
@@ -646,6 +884,34 @@ def validate(b: Bundle) -> list:
         if c.path not in inbound:
             add(c.path, "warn", "orphan", "no inbound links (orphan concept)")
     return out
+
+
+def _validate_reserved(c, add) -> None:
+    """SPEC 11.1 rule 2: a reserved file agrees with section 8 or 9."""
+    name = c.path.rsplit("/", 1)[-1]
+    has_fm = c.parse_error != "no_frontmatter"
+    if name == "index.md":
+        if "/" in c.path:
+            if has_fm:
+                add(c.path, "error", "index_frontmatter",
+                    "an index.md below the bundle root has no frontmatter (SPEC 8)")
+        elif c.parse_error == "duplicate_key":
+            add(c.path, "error", "duplicate_key",
+                "frontmatter repeats a key; keys must be unique (SPEC 4)")
+        elif c.parse_error not in (None, "no_frontmatter"):
+            add(c.path, "error", "frontmatter_unparseable",
+                f"frontmatter does not parse as a YAML mapping ({c.parse_error})")
+        return
+    if has_fm:
+        add(c.path, "error", "log_frontmatter", "log.md has no frontmatter (SPEC 9)")
+    bad = []
+    for ln in _mask_fences(c.body).split("\n"):
+        if ln.startswith("## ") and not _DATE_ONLY.match(ln[3:].strip()):
+            bad.append(ln[3:].strip())
+    if bad:
+        add(c.path, "error", "log_heading_not_date",
+            f"{len(bad)} log.md date heading(s) are not YYYY-MM-DD (SPEC 9); "
+            f"first: {bad[0][:60]}")
 
 
 def _source_kind(source: str) -> str:
@@ -732,16 +998,16 @@ def fetch(source: str, subdir: Optional[str] = None, branch: Optional[str] = Non
 def ingest(root, db_path: str = ":memory:", ingested_at: Optional[str] = None,
            bundle_id: Optional[str] = None, source_kind: str = "dir",
            subdir: Optional[str] = None, branch: Optional[str] = None,
-           incremental: bool = False):
+           incremental: bool = False, untyped: str = "skip"):
     cleanup = None
     try:
         if isinstance(root, Bundle):
             b = root
         elif isinstance(root, str) and not os.path.isdir(root):
             d, kind, cleanup = fetch(root, subdir=subdir, branch=branch)
-            b = read_bundle(d, bundle_id, kind)
+            b = read_bundle(d, bundle_id, kind, untyped)
         else:
-            b = read_bundle(root, bundle_id, source_kind)
+            b = read_bundle(root, bundle_id, source_kind, untyped)
         return _ingest_bundle(b, db_path, ingested_at, incremental)
     finally:
         if cleanup:
@@ -773,6 +1039,9 @@ def _ingest_bundle(b, db_path, ingested_at, incremental=False):
     con = duckdb.connect(db_path)
     for stmt in (s.strip() for s in SCHEMA.split(";") if s.strip()):
         con.execute(stmt)
+    # A catalog written before 0.14.0 has no bundle-metadata columns.
+    for col in ("title", "description", "license"):
+        con.execute(f"ALTER TABLE okf_bundle ADD COLUMN IF NOT EXISTS {col} TEXT")
 
     # SPEC 5 trust / lifecycle, derived once and carried as columns so a catalog
     # query (and doctor) can reason about it without re-parsing frontmatter.
@@ -808,9 +1077,12 @@ def _ingest_bundle(b, db_path, ingested_at, incremental=False):
 
     # Bundle row + graph-global tables: always rewritten to current state.
     con.execute("DELETE FROM okf_bundle WHERE bundle_id = ?", [bid])
-    con.execute("INSERT INTO okf_bundle VALUES (?,?,?,?,?,?,?,?)",
+    con.execute("INSERT INTO okf_bundle (bundle_id, root, okf_version, source_kind, "
+                "ingested_at, n_concepts, n_conformant, conformant, title, description, "
+                "license) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 [bid, b.root, b.okf_version, b.source_kind, ingested_at,
-                 len(non_reserved), n_conf, len(err_paths) == 0])
+                 len(non_reserved), n_conf, len(err_paths) == 0,
+                 b.title, b.description, b.license])
     con.execute("DELETE FROM okf_link WHERE bundle_id = ?", [bid])
     con.execute("DELETE FROM okf_validation WHERE bundle_id = ?", [bid])
     for lk_ in lk:
@@ -840,15 +1112,24 @@ def _ingest_bundle(b, db_path, ingested_at, incremental=False):
         "warnings": sum(1 for f in val if f["severity"] == "warn"),
         "links_total": len(lk),
         "links_broken": sum(1 for x in lk if x["target"] == "missing"),
+        "not_concepts": len(b.not_concepts),
         **inc_stats,
     }
     return con, summary
 
 
-def search(con, term: str):
-    return con.execute(
-        "SELECT path, type, title FROM okf_concept WHERE body ILIKE ? ORDER BY path",
-        [f"%{term}%"]).fetchall()
+_NOT_CURRENT_SQL = ("(status = 'deprecated' OR (status IS NULL AND status_raw IS NOT NULL "
+                    "AND status_raw <> ''))")
+
+
+def search(con, term: str, current_only: bool = False):
+    """Concepts whose body contains `term`. With `current_only`, the SPEC 5.4
+    filter to current knowledge: deprecated concepts, and concepts whose
+    `status` is outside the vocabulary, are left out."""
+    sql = "SELECT path, type, title FROM okf_concept WHERE body ILIKE ?"
+    if current_only:
+        sql += " AND NOT " + _NOT_CURRENT_SQL
+    return con.execute(sql + " ORDER BY path", [f"%{term}%"]).fetchall()
 
 
 def _lifecycle_note(v, now_i=None) -> str:
@@ -859,7 +1140,12 @@ def _lifecycle_note(v, now_i=None) -> str:
     from .trust import instant as _instant
     bits = []
     if v.get("status") == "deprecated":
-        bits.append("DEPRECATED -- kept for links and history, not current (SPEC 5.4)")
+        sup = v.get("superseded_by")
+        bits.append("DEPRECATED -- kept for links and history, not current (SPEC 5.4)"
+                    + (f"; superseded by {sup}" if sup else ""))
+    elif v.get("status") is None and v.get("status_raw"):
+        bits.append(f"status {v['status_raw']} is outside draft/stable/deprecated, "
+                    "so not current (SPEC 5.4)")
     if v.get("status") == "draft":
         bits.append("DRAFT -- not yet reviewed, possibly incomplete (SPEC 5.4)")
     sa = v.get("stale_after")
@@ -888,18 +1174,34 @@ def _bfs_select(cps, adj, nonres, start, depth):
 
 
 def context(con, start=None, depth: int = 1, max_tokens: int = 8000,
-            include_index: bool = True, rank: str = "bfs", query=None, now=None):
+            include_index: bool = True, rank: str = "bfs", query=None, now=None,
+            current_only: bool = False):
     """Assemble an index-first, link-following slice of a bundle as one markdown
     blob for direct LLM consumption — the OKF / "LLM wiki" consume primitive.
     Uses the concept graph (no embeddings, no vector search). With `start`, walks
     the undirected link graph to `depth`; otherwise packs all concepts. Output is
     capped to ~`max_tokens` (~4 chars/token). Returns a dict with text/included/
-    omitted/est_tokens."""
+    omitted/est_tokens.
+
+    `current_only` applies the SPEC 5.4 filter to current knowledge: a concept
+    that is deprecated, or whose `status` is outside the vocabulary, is left
+    out, and a deprecated concept that names a replacement with `superseded_by`
+    is swapped for it in place. Off by default: a deprecated concept is still a
+    real link target, and a bundle whose producer writes its own status
+    vocabulary would otherwise lose every page. The result lists what was
+    `replaced` and `excluded`, so the filter is never silent."""
     cps = {p: {"reserved": r, "title": t, "body": b, "status": st,
-               "stale_after": sa, "trust_tier": tt}
-           for p, r, t, b, st, sa, tt in con.execute(
-               "SELECT path, reserved, title, body, status, stale_after, trust_tier "
-               "FROM okf_concept").fetchall()}
+               "stale_after": sa, "trust_tier": tt, "status_raw": sr}
+           for p, r, t, b, st, sa, tt, sr in con.execute(
+               "SELECT path, reserved, title, body, status, stale_after, trust_tier, "
+               "status_raw FROM okf_concept").fetchall()}
+    sup = {}
+    for s_, d_ in con.execute("SELECT src_path, dst_path FROM okf_link WHERE resolved "
+                              "AND kind = 'superseded_by'").fetchall():
+        sup.setdefault(s_, d_)
+    for p_, d_ in sup.items():
+        if p_ in cps:
+            cps[p_]["superseded_by"] = d_
     adj = {}
     for s, d in con.execute("SELECT src_path, dst_path FROM okf_link WHERE resolved").fetchall():
         adj.setdefault(s, set()).add(d)
@@ -927,6 +1229,31 @@ def context(con, start=None, depth: int = 1, max_tokens: int = 8000,
             sel = _bfs_select(cps, adj, nonres, start, depth)
     else:
         sel = sorted(nonres)
+
+    def _current(p):
+        v = cps[p]
+        return not (v["status"] == "deprecated" or (v["status"] is None and v["status_raw"]))
+
+    replaced, excluded = [], []
+    if current_only:
+        kept, have = [], set()
+        for p in sel:
+            q = p
+            if not _current(p):
+                q = sup.get(p) if cps[p]["status"] == "deprecated" else None
+                # Follow a chain of replacements, never around a cycle.
+                hops = {p}
+                while q is not None and q in cps and not _current(q) and q not in hops:
+                    hops.add(q)
+                    q = sup.get(q) if cps[q]["status"] == "deprecated" else None
+                if q is None or q not in cps or not _current(q) or cps[q]["reserved"]:
+                    excluded.append(p)
+                    continue
+                replaced.append({"from": p, "to": q})
+            if q not in have:
+                have.add(q)
+                kept.append(q)
+        sel = kept
 
     est = lambda s: -(-len(s) // 4)
     row = con.execute("SELECT root FROM okf_bundle LIMIT 1").fetchone()
@@ -959,6 +1286,9 @@ def context(con, start=None, depth: int = 1, max_tokens: int = 8000,
             body = note + "\n\n" + (body or "")
         (inc if add(label, body) else omit).append(p)
     res = {"text": "".join(out), "included": inc, "omitted": omit, "est_tokens": used}
+    if current_only:
+        res["replaced"] = replaced
+        res["excluded"] = excluded
     if seeds_used is not None:
         res["seeds"] = [x["path"] for x in seeds_used]
     return res

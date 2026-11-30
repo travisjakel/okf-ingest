@@ -14,12 +14,16 @@ okf_graph_df(con)
 
 okf_findings(con)
 
-okf_search(con, term)
+okf_search(con, term, current_only = FALSE)
 }
 \arguments{
 \item{con}{An open DuckDB connection to an okf catalog.}
 
 \item{term}{Search term for [okf_search()] (matched against concept bodies).}
+
+\item{current_only}{For [okf_search()]: apply the SPEC 5.4 filter to current
+knowledge, leaving out deprecated concepts and concepts whose `status` is
+outside the vocabulary.}
 }
 \value{
 A data.frame: concepts ([okf_concepts]), link edges ([okf_graph_df]),

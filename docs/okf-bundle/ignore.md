@@ -2,24 +2,32 @@
 type: Reference
 title: .okfignore
 description: How a bundle declares which .md files were never concept documents, and the exact matching grammar all five bindings share.
-timestamp: 2026-09-18T00:00:00Z
-generated: { by: hand, at: 2026-09-18T00:00:00Z }
+generated: { by: "team:okf-ingest", at: "2026-11-30T00:00:00Z" }
 status: stable
 tags: [okfignore, conformance, validate]
 ---
 
 # `.okfignore`
 
-SPEC 3.1 reserves exactly two filenames — `index.md` and `log.md` — and then
-says *"All other `.md` files are concept documents."* That leaves a bundle no
-way to say that its `README.md`, its `schema.md`, or a vendored deployment doc
-was never a concept. Each one fails [the hard `type:` rule](validate.md), so a
-conformant bundle is unreachable for any repository that is also a repository.
+A bundle is usually also a repository, and a repository holds markdown that was
+never a concept: a `README.md`, a `schema.md`, a vendored deployment doc.
+`.okfignore` is where the producer says so.
 
-The alternative "fix" is to write `type: Doc` on a README. That is a lie told
-to a validator: it buys a green check by making the catalog claim a concept
-exists where none does. `.okfignore` is the honest version — the producer
-states the file is not a concept, and the consumer believes it.
+Since OKF v0.3 a `.md` file with no frontmatter or no `type` is not a concept
+in any case (SPEC 3.2). It is skipped and reported as one `not_a_concept`
+warning. That covers the common case without any file, and it leaves two
+things for `.okfignore` to do:
+
+- **Say it on purpose.** A listed file produces no finding at all, so a bundle
+  checked with `--strict` can keep its README.
+- **Leave out a file that has a `type`.** A vendored document or a draft that
+  carries frontmatter would otherwise be read as a concept of this bundle.
+
+Before v0.3 the file mattered more: the spec called every non-reserved `.md` a
+concept, so each README failed the hard `type:` rule and the only other fix was
+to write `type: Doc` on it, which buys a green check by making the catalog
+claim a concept exists where none does. This is an okf-ingest
+[extension](extensions.md), not part of the spec.
 
 ## What ignoring does
 
@@ -120,11 +128,12 @@ bindings.
 
 `conformance/bundles/okfignore` and `expected/okfignore.json` lock the grammar
 across [the five bindings](bindings.md). Every one of its seven ignored files
-carries **no frontmatter at all**, so `errors: 0` is reachable only if each
-rule actually matched — the fixture is discriminating rather than merely
-consistent. Three surviving concepts are negative controls: one re-included by
-a `!` line, one proving an anchored directory pattern does not match the same
-directory name elsewhere, and one inside a directory a `**` pattern traverses.
+carries **no frontmatter at all**, so each one a pattern failed to cover would
+be counted as a file that is not a concept: the fixture asserts that count is
+zero, which makes it discriminating rather than merely consistent. Three
+surviving concepts are negative controls: one re-included by a `!` line, one
+proving an anchored directory pattern does not match the same directory name
+elsewhere, and one inside a directory a `**` pattern traverses.
 
 See also [validate](validate.md), [conformance](conformance.md) and
 [the catalog](catalog.md).

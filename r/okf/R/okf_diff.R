@@ -18,7 +18,7 @@
 #   concepts: data.frame(path, type, title, content_hash)
 #   edges:    data.frame(src_path, dst_path)   -- unique resolved link pairs
 #   broken:   data.frame(src_path, dst_raw)    -- unique unresolved links
-.okf_diff_state <- function(x, bundle_id = NULL) {
+.okf_diff_state <- function(x, bundle_id = NULL, untyped = "skip") {
   if (inherits(x, "DBIConnection")) return(.okf_state_from_con(x, bundle_id))
   if (is.character(x) && length(x) == 1L && grepl("\\.duckdb$", x) && file.exists(x)) {
     con <- DBI::dbConnect(duckdb::duckdb(), dbdir = x, read_only = TRUE)
@@ -26,7 +26,7 @@
     return(.okf_state_from_con(con, bundle_id))
   }
   rd <- if (is.list(x) && !is.null(x$concepts)) x
-        else if (is.character(x) && length(x) == 1L && dir.exists(x)) okf_read(x)
+        else if (is.character(x) && length(x) == 1L && dir.exists(x)) okf_read(x, untyped = untyped)
         else stop("diff side must be a bundle dir, okf_read() bundle, .duckdb path, or DBI connection")
   lk <- okf_links(rd)
   concepts <- data.frame(
@@ -37,7 +37,10 @@
     stringsAsFactors = FALSE)
   list(concepts = concepts[order(concepts$path), , drop = FALSE],
        edges  = unique(lk[lk$resolved,  c("src_path", "dst_path"), drop = FALSE]),
-       broken = unique(lk[!lk$resolved, c("src_path", "dst_raw"),  drop = FALSE]))
+       # Broken means the target names nothing. A reference to a real file, to a
+       # directory or to a scope descriptor does not resolve to a concept, and
+       # is not broken either.
+       broken = unique(lk[lk$target == "missing", c("src_path", "dst_raw"), drop = FALSE]))
 }
 
 .okf_state_from_con <- function(con, bundle_id = NULL) {
@@ -50,13 +53,17 @@
   cps <- DBI::dbGetQuery(con,
     "SELECT path, type, title, content_hash FROM okf_concept WHERE bundle_id = ? ORDER BY path",
     params = list(bundle_id))
-  lks <- DBI::dbGetQuery(con,
-    "SELECT src_path, dst_raw, dst_path, resolved FROM okf_link WHERE bundle_id = ?",
+  # `target` arrived in 0.12.0. A catalog older than that knows only whether a
+  # link resolved, so every unresolved link counts as broken there.
+  has_target <- "target" %in% DBI::dbListFields(con, "okf_link")
+  lks <- DBI::dbGetQuery(con, sprintf(
+    "SELECT src_path, dst_raw, dst_path, resolved, %s AS target FROM okf_link WHERE bundle_id = ?",
+    if (has_target) "target" else "CASE WHEN resolved THEN 'concept' ELSE 'missing' END"),
     params = list(bundle_id))
   res <- as.logical(lks$resolved)
   list(concepts = cps,
        edges  = unique(lks[res,  c("src_path", "dst_path"), drop = FALSE]),
-       broken = unique(lks[!res, c("src_path", "dst_raw"),  drop = FALSE]))
+       broken = unique(lks[lks$target == "missing", c("src_path", "dst_raw"), drop = FALSE]))
 }
 
 # setdiff on composite keys, returned as a data.frame sorted by key.
@@ -108,10 +115,15 @@
 #'   `src_path`/`dst_path`), `broken_added`/`broken_fixed` (data.frames of
 #'   `src_path`/`dst_raw`), and `summary` (named counts, including
 #'   `unchanged`).
+#' @param untyped Passed to [okf_read()] for a side given as a directory:
+#'   `"skip"` (OKF, the default) or `"keep"` (read a file with no `type` as a
+#'   concept anyway, which is what a directory of plain notes needs).
 #' @export
-okf_diff <- function(a, b, bundle_id_a = NULL, bundle_id_b = NULL) {
-  sa <- .okf_diff_state(a, bundle_id_a)
-  sb <- .okf_diff_state(b, bundle_id_b)
+okf_diff <- function(a, b, bundle_id_a = NULL, bundle_id_b = NULL,
+                     untyped = c("skip", "keep")) {
+  untyped <- match.arg(untyped)
+  sa <- .okf_diff_state(a, bundle_id_a, untyped)
+  sb <- .okf_diff_state(b, bundle_id_b, untyped)
   ca <- sa$concepts; cb <- sb$concepts
 
   added   <- sort(setdiff(cb$path, ca$path))

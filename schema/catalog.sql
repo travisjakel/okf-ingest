@@ -15,8 +15,11 @@ CREATE TABLE IF NOT EXISTS okf_bundle (
   source_kind  TEXT,               -- 'dir' | 'git' | 'tar' | 'zip'
   ingested_at  TEXT,               -- ISO-8601; supplied by caller (not wall-clock in lib)
   n_concepts   INTEGER,
-  n_conformant INTEGER,            -- concepts passing the 2 hard rules
-  conformant   BOOLEAN             -- bundle-level: all non-reserved files pass
+  n_conformant INTEGER,            -- concepts with no error finding
+  conformant   BOOLEAN,            -- bundle-level: no error of any kind (SPEC 11.1)
+  title        TEXT,               -- SPEC 8.1 bundle metadata, from the root
+  description  TEXT,               --   index.md frontmatter; NULL when absent.
+  license      TEXT                --   Added in 0.14.0 (ALTER ... ADD COLUMN on ingest).
 );
 
 CREATE TABLE IF NOT EXISTS okf_concept (

@@ -12,7 +12,7 @@ source(file.path(here, "..", "r", "okf", "R", "okf_diff.R"))
 fails <- character(0)
 chk <- function(name, got, want)
   if (!identical(got, want)) fails <<- c(fails, sprintf("%s: got %s want %s", name,
-    format(got), format(want)))
+    paste(format(got), collapse = ", "), paste(format(want), collapse = ", ")))
 
 # store (conformant)
 r  <- okf_ingest(file.path(here, "bundles", "store"))
@@ -50,11 +50,21 @@ r2  <- okf_ingest(file.path(here, "bundles", "negative"))
 exn <- jsonlite::fromJSON(file.path(here, "expected", "negative.json"))
 chk("negative.conformant", r2$summary$conformant, exn$bundle$conformant)
 chk("negative.errors",     r2$summary$errors,      exn$validation$errors)
+chk("negative.n_concepts",   r2$summary$n_concepts,   exn$bundle$n_concepts)
+chk("negative.n_conformant", r2$summary$n_conformant, exn$bundle$n_conformant)
+chk("negative.not_concepts", r2$summary$not_concepts, exn$bundle$not_concepts)
+# One file can break two rules (log.md does), so compare path|rule pairs.
 rules <- DBI::dbGetQuery(r2$con, "SELECT path, rule FROM okf_validation WHERE severity='error'")
-for (i in seq_len(nrow(exn$validation$error_rules))) {
-  er <- exn$validation$error_rules[i, ]
-  chk(paste0("negative.", er$path), rules$rule[rules$path == er$path], er$rule)
-}
+chk("negative.error_rules", sort(paste(rules$path, rules$rule, sep = "|"), method = "radix"),
+    sort(paste(exn$validation$error_rules$path, exn$validation$error_rules$rule, sep = "|"),
+         method = "radix"))
+wn <- DBI::dbGetQuery(r2$con,
+  "SELECT rule, COUNT(*) n FROM okf_validation WHERE severity='warn' GROUP BY rule")
+kvn <- function(x) paste(sort(paste0(names(x), "=", unlist(x))), collapse = ", ")
+chk("negative.warn_rule_counts", kvn(setNames(as.list(as.integer(wn$n)), wn$rule)),
+    kvn(exn$validation$warn_rule_counts))
+chk("negative.not_concepts_list",
+    okf_read(file.path(here, "bundles", "negative"))$not_concepts, exn$not_concepts)
 DBI::dbDisconnect(r2$con, shutdown = TRUE)
 
 # wikilinks ([[name]] resolved by id/alias/title/stem; markdown links unchanged)
@@ -255,13 +265,9 @@ dd <- okf_doctor(rt$con, now = ext$doctor$now)
 chk("doctor.score", as.integer(dd$score), as.integer(ext$doctor$score))
 kv <- function(x) paste(sort(paste0(names(x), "=", unlist(x))), collapse = ", ")
 chk("doctor.rule_counts", kv(dd$by_rule), kv(ext$doctor$rule_counts))
-ni <- dd$issues[dd$issues$rule == "timestamp_not_instant", , drop = FALSE]
-chk("doctor.not_instant.path", ni$path, ext$doctor$not_instant$path)
-chk("doctor.not_instant.message", ni$message, ext$doctor$not_instant$message)
+for (fr in unlist(ext$doctor$forbidden_rules))
+  chk(paste0("doctor.no_", fr), fr %in% names(dd$by_rule), FALSE)
 DBI::dbDisconnect(rt$con, shutdown = TRUE)
-
-if (length(fails)) { cat("FAIL\n  ", paste(fails, collapse = "\n  "), "\n"); quit(status = 1) }
-cat("PASS — R binding conformant on all fixtures\n")
 
 # --- .okfstatus producer aliases (R/Python surface only) ----------------------
 exs <- jsonlite::fromJSON(file.path(here, "expected", "status_alias.json"), simplifyVector = FALSE)
@@ -277,3 +283,111 @@ dsa <- okf_doctor(rsai$con)
 chk("status_alias.doctor.not_spec_paths", sort(dsa$issues$path[dsa$issues$rule == "status_not_spec_vocabulary"]),
     unlist(exs$doctor_status_not_spec_paths))
 DBI::dbDisconnect(rsai$con, shutdown = TRUE)
+
+# --- OKF v0.3: one fixture, one concept per rule that v0.3 changed ------------
+ex3 <- jsonlite::fromJSON(file.path(here, "expected", "v03.json"), simplifyVector = FALSE)
+v03 <- file.path(here, "bundles", "v03")
+NOW <- ex3$r_python_only$now
+b3 <- okf_read(v03)
+r3v <- okf_ingest(v03, ingested_at = NOW)
+same <- function(a, b) isTRUE(all.equal(a, b, check.attributes = FALSE))
+chk("v03.okf_version", b3$okf_version, ex3$bundle$okf_version)
+for (k in setdiff(names(ex3$bundle), "okf_version"))
+  chk(paste0("v03.", k), same(r3v$summary[[k]], ex3$bundle[[k]]), TRUE)
+chk("v03.root_fallback", b3$root_fallback, ex3$root_fallback)
+chk("v03.not_concepts", b3$not_concepts, unlist(ex3$not_concepts))
+chk("v03.concepts", sort(vapply(Filter(function(c) !c$reserved, b3$concepts),
+                                function(c) c$path, ""), method = "radix"),
+    unlist(ex3$concepts))
+cnt <- function(sql) { d <- DBI::dbGetQuery(r3v$con, sql); setNames(as.list(as.integer(d[[2]])), d[[1]]) }
+rc3 <- cnt("SELECT rule, COUNT(*) FROM okf_validation GROUP BY rule")
+chk("v03.rule_counts", kvn(rc3), kvn(ex3$validation$rule_counts))
+for (fr in unlist(ex3$validation$forbidden_rules))
+  chk(paste0("v03.no_", fr), fr %in% names(rc3), FALSE)
+chk("v03.by_kind", kvn(cnt("SELECT kind, COUNT(*) FROM okf_link GROUP BY kind")),
+    kvn(ex3$links$by_kind))
+chk("v03.by_target", kvn(cnt("SELECT target, COUNT(*) FROM okf_link GROUP BY target")),
+    kvn(ex3$links$by_target[!startsWith(names(ex3$links$by_target), "_")]))
+l3 <- DBI::dbGetQuery(r3v$con, "SELECT src_path, dst_raw, dst_path FROM okf_link")
+k3 <- paste(l3$src_path, l3$dst_raw, sep = "|")
+for (key in names(ex3$resolutions)) {
+  if (startsWith(key, "_")) next
+  chk(paste0("v03.has[", key, "]"), key %in% k3, TRUE)
+  got <- l3$dst_path[match(key, k3)]; want <- ex3$resolutions[[key]]
+  chk(paste0("v03.", key), if (is.na(got)) NULL else got, want)
+}
+for (src in names(ex3$link_rows_from)) {
+  if (startsWith(src, "_")) next
+  chk(paste0("v03.rows_from[", src, "]"), sum(l3$src_path == src),
+      as.integer(ex3$link_rows_from[[src]]))
+}
+for (bad in unlist(ex3$must_not_extract))
+  chk(paste0("v03.absent[", bad, "]"), bad %in% l3$dst_raw, FALSE)
+
+# R/Python surface: catalog metadata, trust, computations, doctor, context.
+rp <- ex3$r_python_only
+md <- DBI::dbGetQuery(r3v$con, "SELECT title, description, license FROM okf_bundle")
+for (k in c("title", "description", "license"))
+  chk(paste0("v03.metadata.", k), md[[k]][1], rp$metadata[[k]])
+t3 <- okf_trust(b3, now = NOW)
+nul <- function(x) if (length(x) == 1L && is.na(x)) NULL else x
+for (pth in names(rp$trust)) for (k in names(rp$trust[[pth]])) {
+  got <- t3[[k]][t3$path == pth]; want <- rp$trust[[pth]][[k]]
+  if (is.numeric(want)) { got <- as.integer(got); want <- as.integer(want) }
+  chk(sprintf("v03.trust[%s].%s", pth, k), nul(got), want)
+}
+cm3 <- okf_computations(b3, now = NOW)
+for (pth in names(rp$computations)) for (k in names(rp$computations[[pth]]))
+  chk(sprintf("v03.computation[%s].%s", pth, k), nul(cm3[[k]][cm3$path == pth]),
+      rp$computations[[pth]][[k]])
+d3 <- okf_doctor(r3v$con, now = NOW)
+chk("v03.doctor.rule_counts", kvn(d3$by_rule), kvn(rp$doctor_rule_counts))
+chk("v03.doctor.score", as.integer(d3$score), as.integer(rp$doctor_score))
+for (pth in names(rp$tags)) {
+  cc <- Filter(function(c) c$path == pth, b3$concepts)[[1]]
+  chk(sprintf("v03.tags[%s]", pth), cc$tags, rp$tags[[pth]])
+}
+cx <- okf_context(r3v$con, current_only = TRUE, max_tokens = 1e6, now = NOW)
+chk("v03.context.replaced", cx$replaced, rp$context_current_only$replaced)
+chk("v03.context.excluded", cx$excluded, unlist(rp$context_current_only$excluded))
+chk("v03.context.n_included", length(cx$included), as.integer(rp$context_current_only$n_included))
+chk("v03.context.default_keeps_all",
+    length(okf_context(r3v$con, max_tokens = 1e6)$included), as.integer(ex3$bundle$n_concepts))
+sc <- okf_search(r3v$con, "metric", current_only = TRUE)$path
+chk("v03.search.current_only", any(c("metrics/old.md", "status/unknown.md") %in% sc), FALSE)
+chk("v03.search.default_finds_deprecated",
+    "metrics/old.md" %in% okf_search(r3v$con, "Retired")$path, TRUE)
+DBI::dbDisconnect(r3v$con, shutdown = TRUE)
+# untyped = "keep": the okf extension that reads a file with no type as a concept
+# anyway (a notes vault). Off by default; the spec reading is "skip".
+rk3 <- okf_ingest(v03, ingested_at = NOW, untyped = "keep")
+for (k in c("n_concepts", "not_concepts", "errors"))
+  chk(paste0("v03.keep.", k), as.integer(rk3$summary[[k]]), as.integer(rp$untyped_keep[[k]]))
+chk("v03.keep.untyped_concept", as.integer(DBI::dbGetQuery(rk3$con,
+  "SELECT COUNT(*) n FROM okf_validation WHERE rule='untyped_concept'")$n),
+  as.integer(rp$untyped_keep$untyped_concept))
+DBI::dbDisconnect(rk3$con, shutdown = TRUE)
+
+# The root fallback is gated on the DECLARED version (SPEC 6.2, 12.1). The
+# v02_attested bundle declares none, so its six bare root-relative paths resolve
+# and are reported as path_root_relative. Declare 0.3 on a copy of the same
+# files and every one of them is a broken reference instead.
+t2 <- tempfile("okfgate"); dir.create(t2)
+file.copy(file.path(here, "bundles", "v02_attested"), t2, recursive = TRUE)
+ix <- file.path(t2, "v02_attested", "index.md")
+tx <- readLines(ix, warn = FALSE, encoding = "UTF-8")
+chk("fallback_gate.fixture_declares_no_version", identical(tx[1], "---"), FALSE)
+con_ix <- file(ix, open = "wb")
+writeLines(c("---", "okf_version: \"0.3\"", "---", "", tx), con_ix, sep = "\n", useBytes = TRUE)
+close(con_ix)
+rg <- okf_ingest(file.path(t2, "v02_attested"))
+rcg <- DBI::dbGetQuery(rg$con, "SELECT rule, COUNT(*) n FROM okf_validation GROUP BY rule")
+chk("fallback_gate.path_root_relative", as.integer(sum(rcg$n[rcg$rule == "path_root_relative"])), 0L)
+chk("fallback_gate.broken_reference", as.integer(sum(rcg$n[rcg$rule == "broken_reference"])),
+    as.integer(exa$validation$rule_counts$broken_reference +
+               exa$validation$rule_counts$path_root_relative))
+DBI::dbDisconnect(rg$con, shutdown = TRUE)
+unlink(t2, recursive = TRUE)
+
+if (length(fails)) { cat("FAIL\n  ", paste(fails, collapse = "\n  "), "\n"); quit(status = 1) }
+cat("PASS — R binding conformant on all fixtures\n")

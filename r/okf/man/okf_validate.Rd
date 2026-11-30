@@ -2,7 +2,7 @@
 % Please edit documentation in R/okf.R
 \name{okf_validate}
 \alias{okf_validate}
-\title{Validate a bundle against the OKF v0.2 conformance rules (permissively).}
+\title{Validate a bundle against the OKF v0.3 conformance rules (permissively).}
 \usage{
 okf_validate(rd)
 }
@@ -13,7 +13,11 @@ okf_validate(rd)
 A data.frame with `path`, `severity`, `rule`, `message`.
 }
 \description{
-Hard rules (severity `error`): parseable frontmatter, non-empty `type`. Soft
-findings (severity `warn`): missing recommended fields, non-ISO timestamps,
-broken links. Never rejects the bundle -- returns findings.
+Errors are exactly the conformance failures SPEC 11.1 names: a frontmatter
+block that is not a YAML mapping with unique keys (`frontmatter_unparseable`,
+`duplicate_key`), and a reserved file that breaks section 8 or 9
+(`index_frontmatter`, `log_frontmatter`, `log_heading_not_date`). Everything
+else is a warning or an info note: a `.md` file that is not a concept
+(`not_a_concept`), missing recommended fields, non-ISO timestamps, broken
+links, orphans. Never rejects the bundle -- returns findings.
 }

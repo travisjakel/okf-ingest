@@ -12,10 +12,15 @@
 # Mirrors py/okf/doctor.py.
 # ============================================================================
 
+# SPEC 7: `<producer>/<version>` for agents and tools, `<scheme>:<id>` otherwise.
+# The id is opaque and may hold spaces; the scheme may not.
+RE_ACTOR <- "^([^\\s/:]+/\\S.*|[A-Za-z][A-Za-z0-9+.-]*:\\S.*)$"
+
 #' Health / maintenance report for an ingested OKF catalog.
 #'
-#' Combines the validation findings already stored in the catalog (missing type,
-#' broken links, orphans, non-ISO timestamps, ...) with maintenance checks:
+#' Combines the validation findings already stored in the catalog (conformance
+#' errors, files that are not concepts, broken links, orphans, ...) with
+#' maintenance checks:
 #' duplicate titles; duplicate identity (the same normalized id/alias claimed
 #' by more than one concept -- breaks by-name/wikilink resolution); hub
 #' concentration (info severity: pages whose outbound links mostly point at
@@ -116,7 +121,9 @@ okf_doctor <- function(con, now = NULL, stale_days = NULL) {
     if (is.na(raw) || !nzchar(raw)) next
     if (!is.na(nonres$status[i])) next
     val <- add(val, nonres$path[i], "info", "status_not_spec_vocabulary",
-               sprintf("status %s is not draft/stable/deprecated (SPEC 5.4); treated as absent (map it in the bundle-root .okfstatus to keep the lifecycle)", raw))
+               sprintf(paste0("status %s is not draft/stable/deprecated, so a consumer reads the ",
+                              "concept as not current (SPEC 5.4); map it in the bundle-root ",
+                              ".okfstatus to keep the lifecycle"), raw))
   }
 
   # The same collision, generalised: a v0.2 family key carrying something other
@@ -143,9 +150,48 @@ okf_doctor <- function(con, now = NULL, stale_days = NULL) {
     bad <- .okf_timestamps_not_instant(fm)
     if (length(bad))
       val <- add(val, fmj$path[i], "warn", "timestamp_not_instant",
-                 paste0("not an ISO-8601 datetime with explicit offset (SPEC 5, upstream PR #6): ",
+                 paste0("not an RFC 3339 date-time with an offset, nor a date (SPEC 5): ",
                         paste0(names(bad), "=", bad, collapse = ", "),
-                        "; a date reads as 00:00:00Z, anything else is ignored"))
+                        "; the value has no instant and is ignored"))
+    # SPEC 5.2 / 5.3: an event needs both `by` and `at`, and only an event at or
+    # after generated.at counts toward the trust tier.
+    ev <- .okf_verified_events(fm)
+    if (ev$incomplete > 0L)
+      val <- add(val, fmj$path[i], "warn", "verified_event_incomplete", sprintf(
+        "%d verified event(s) lack by or a parseable at; consumers ignore them (SPEC 5.2)",
+        ev$incomplete))
+    if (length(ev$valid) && !length(ev$current))
+      val <- add(val, fmj$path[i], "info", "verification_not_current", paste0(
+        "every verified event is older than generated.at, so the concept ",
+        "reads as unverified until it is confirmed again (SPEC 5.3)"))
+    # SPEC 7: an actor is <producer>/<version> or <scheme>:<id>.
+    actors <- list()
+    gen <- fm[["generated"]]
+    if (is.list(gen) && !.okf_blank(gen[["by"]])) actors[["generated.by"]] <- gen[["by"]]
+    for (k in seq_along(ev$valid))
+      actors[[sprintf("verified[%d].by", k - 1L)]] <- ev$valid[[k]][["by"]]
+    srcs <- fm[["sources"]]
+    if (is.list(srcs) && is.null(names(srcs))) for (k in seq_along(srcs)) {
+      s <- srcs[[k]]
+      if (is.list(s) && !.okf_blank(s[["author"]]))
+        actors[[sprintf("sources[%d].author", k - 1L)]] <- s[["author"]]
+    }
+    bad_a <- Filter(function(v) !(is.character(v) && length(v) == 1L &&
+                                  grepl(RE_ACTOR, v, perl = TRUE)), actors)
+    if (length(bad_a))
+      val <- add(val, fmj$path[i], "warn", "actor_not_spec_form", paste0(
+        "not <producer>/<version> or <scheme>:<id> (SPEC 7): ",
+        paste0(names(bad_a), "=", vapply(bad_a, .s, ""), collapse = ", "),
+        "; write a person as human:<id>"))
+    # SPEC 5.4: superseded_by has a meaning only on a deprecated concept.
+    if (!.okf_blank(fm[["superseded_by"]]) && !identical(fm[["status"]], "deprecated"))
+      val <- add(val, fmj$path[i], "warn", "superseded_by_not_deprecated",
+                 "superseded_by has a meaning only with status: deprecated (SPEC 5.4)")
+    # SPEC 5.5: a stale_after that does not parse is never treated as fresh.
+    sa <- fm[["stale_after"]]
+    if (!.okf_blank(sa) && is.na(.okf_instant(sa)))
+      val <- add(val, fmj$path[i], "warn", "stale_after_malformed", sprintf(
+        "stale_after %s does not parse, so the concept counts as stale (SPEC 5.5)", .s(sa)))
   }
 
   # SPEC 5.5 staleness: an absolute instant, so this is a plain comparison.
@@ -290,7 +336,9 @@ okf_doctor_fix <- function(root) {
   # 2) moved-link repair (unique basename match)
   base_of <- function(p) basename(sub("#.*$", "", p))
   bn <- vapply(known, base_of, "")
-  brk <- lk[!lk$resolved, , drop = FALSE]
+  # A file, a directory or a scope does not resolve to a concept, and is not
+  # broken either: only a target that names nothing is a candidate for repair.
+  brk <- lk[lk$target == "missing", , drop = FALSE]
   for (i in seq_len(nrow(brk))) {
     raw <- brk$dst_raw[i]; src <- brk$src_path[i]
     if (isTRUE(reviewed[[src]])) next          # protected page: report, don't edit

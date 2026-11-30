@@ -2,8 +2,7 @@
 type: Skill
 title: Run an R computation
 description: The executor contract for a runtime:r Attested Computation — what it must do and what the receipt must carry.
-timestamp: 2026-09-17T00:00:00Z
-generated: { by: hand, at: 2026-09-17T00:00:00Z }
+generated: { by: "team:okf-ingest", at: "2026-09-17T00:00:00Z" }
 status: stable
 tags: [okf, attested, executor]
 ---

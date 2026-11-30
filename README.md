@@ -7,13 +7,19 @@
 [![maintenance](https://img.shields.io/badge/status-stable%20%C2%B7%20lightly%20maintained-green)](#status)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-A unified, open-source **ingestion tool for [Open Knowledge Format](https://github.com/GoogleCloudPlatform/open-knowledge-format) (OKF) bundles** — read any OKF bundle, validate its conformance (permissively, per the spec), build the concept graph, and load it into a portable, queryable **DuckDB catalog**. One catalog format, two idiomatic bindings: **R** and **Python**.
+A unified, open-source **ingestion tool for [Open Knowledge Format](https://github.com/open-knowledge-format/open-knowledge-format) (OKF) bundles** — read any OKF bundle, validate its conformance (permissively, per the spec), build the concept graph, and load it into a portable, queryable **DuckDB catalog**. One catalog format, two idiomatic bindings: **R** and **Python**.
 
-> **Point it at your `[[wikilink]]` vault.** As of 0.6, okf-ingest resolves both
-> markdown `](path)` links *and* `[[wikilink]]` references (Obsidian / Logseq /
-> Foam) — by **name** (id / alias / title), so links **survive file renames**.
-> Your existing notes become a deterministic, queryable, renderable knowledge
-> graph with no rewriting. See [`[[wikilinks]]` & aliases](#wikilinks--aliases).
+> **Implements OKF v0.3** (released 2026-10-23; the spec now lives at
+> [open-knowledge-format/open-knowledge-format](https://github.com/open-knowledge-format/open-knowledge-format)).
+> Bundles that declare 0.2 or earlier are read with the fallbacks the spec
+> allows. What changed, and the few places this package reads more than the spec
+> defines, are in [Departures from the spec](#departures-from-the-spec).
+>
+> **It also reads a notes vault.** okf-ingest resolves `[[wikilink]]` references
+> (Obsidian / Logseq / Foam) by **name** (id / alias / title), so links survive
+> file renames, and `--untyped keep` reads notes that carry no `type`. Both are
+> extensions: the OKF spec says wikilinks are not links and that a file with no
+> `type` is not a concept. See [`[[wikilinks]]` & aliases](#wikilinks--aliases).
 
 ![okf graph of okf-ingest's own documentation bundle](docs/graph.png)
 
@@ -21,7 +27,7 @@ A unified, open-source **ingestion tool for [Open Knowledge Format](https://gith
 > project dogfoods OKF: that folder is a conformant bundle you can `ingest`,
 > `html`/`graph`, and `doctor` with the tool itself.
 
-OKF (Google Cloud; spec v0.2, v0.1 bundles fully supported) is a directory of markdown files with YAML frontmatter — one concept per file, markdown links as a graph. Validators and parsers already exist (Node, a web tool, a pure-Rust crate). **What no other tool does — and what this one is for — is load a bundle into a SQL-queryable DuckDB catalog with built-in semantic search (RAG), and do it from R or Python** (there was no R or Python OKF tooling at all). See [Related tools](#related-tools).
+OKF (started at Google Cloud, now its own organization; spec v0.3) is a directory of markdown files with YAML frontmatter — one concept per file, with markdown links and frontmatter path fields as a graph. Validators and parsers already exist (Node, a web tool, a pure-Rust crate). **What no other tool does — and what this one is for — is load a bundle into a SQL-queryable DuckDB catalog with built-in semantic search (RAG), and do it from R or Python** (there was no R or Python OKF tooling at all). See [Related tools](#related-tools).
 
 ## Deterministic by design — no agents
 
@@ -176,7 +182,39 @@ The **bindings** (`r/okf`, `py/okf`, `rust/okf-ingest`, `cpp/`, `matlab/`) are t
 
 ## What it enforces (and tolerates)
 
-Per OKF §6, a bundle is **conformant** iff every non-reserved `.md` has parseable YAML frontmatter with a **non-empty `type`** (a free string — no enum). A root `.okfignore` declares which `.md` files were never concepts (READMEs, schemas, vendored docs); they leave the concept set and stay in the file set, so references to them resolve instead of breaking. Everything else is permissive: missing recommended fields, unknown types/keys, broken links, and missing `index.md` produce **findings, never rejection**. See [`docs/SPEC_NOTES.md`](docs/SPEC_NOTES.md).
+Per OKF v0.3 §11.1, a bundle is **conformant** when every frontmatter block in it parses as a YAML mapping with unique keys, and its reserved files keep their structure (no frontmatter on `log.md` or on an `index.md` below the root; `log.md` date headings as `YYYY-MM-DD`). Those are the only **errors**:
+
+| error | what broke |
+|---|---|
+| `frontmatter_unparseable` | a block that is present and is not a YAML mapping |
+| `duplicate_key` | a mapping that repeats a key, at any nesting level |
+| `index_frontmatter` | an `index.md` below the bundle root with frontmatter |
+| `log_frontmatter` | a `log.md` with frontmatter |
+| `log_heading_not_date` | a `log.md` `## ` heading that is not `YYYY-MM-DD` |
+
+A `.md` file with no frontmatter or no `type` is **not a concept** (§3.2). It is skipped, kept in the file set so links to it still resolve, and reported as the warning `not_a_concept`; before 0.14.0 it was the error `missing_type`. Everything else is permissive too: missing optional fields, unknown types and keys, broken links and a missing `index.md` produce **findings, never rejection**.
+
+Two rules changed how an existing bundle reads, and both are the spec's own breaking changes:
+
+- **Trust tier.** Only a verification event at or after `generated.at` counts. A human review of an earlier text no longer makes a concept human-reviewed. The tier can only go down.
+- **Path fields.** A path without a leading `/` resolves from the directory of its own file. A bundle that declares `okf_version` 0.2 or earlier, or no version, still gets the old root reading as a fallback, reported as `path_root_relative`.
+
+The expected values behind these rules were compared with the spec repository's own `validate.py` and `scan.py` on the conformance fixtures before they were locked. See [`docs/SPEC_NOTES.md`](docs/SPEC_NOTES.md).
+
+## Departures from the spec
+
+A bundle that uses none of these reads exactly as OKF v0.3 says.
+
+| What | Spec says | okf-ingest does | Switch |
+|---|---|---|---|
+| `[[wikilinks]]` | "are not links in OKF" (§6.1) | resolves them by id, alias, title or file stem; rows carry `kind = "wikilink"` | filter on `kind` |
+| `.okfignore` | nothing | a file at the bundle root naming `.md` files to leave out of the concept set, typed or not, with no warning | delete the file |
+| `.okfstatus` | an unknown `status` is not stable (§5.4) | a file at the bundle root mapping a producer's own status words onto `draft` / `stable` / `deprecated` | delete the file |
+| `untyped = "keep"` | a file with no `type` is not a concept (§3.2) | optionally reads it as a concept anyway (`untyped_concept`), so a notes vault can be read | off by default |
+| duplicate keys | a consumer MAY reject them (§4) | always the error `duplicate_key`; no metadata is read from the block, because that is the only reading five YAML parsers share | none |
+| `missing_title`, `missing_description`, `missing_timestamp`, `orphan` | the fields are optional | warnings, as lint | ignore the rules |
+
+Not implemented: parsing a v0.1 body `# Citations` list into sources, and detecting a symbolic link that leads out of the bundle root (a `..` path is detected and never read). `.okfstatus`, `untyped = "keep"` and the lifecycle filters are in the R and Python bindings only.
 
 ## Install
 
@@ -465,6 +503,22 @@ okf-ingest work on Obsidian / Logseq / Foam-style vaults out of the box, and —
 because links target a name, not a path — they survive file renames. Existing
 markdown-only bundles are byte-identical; wikilinks are purely additive.
 
+OKF v0.3 says wikilinks "are not links in OKF", so this is an extension: every
+such row carries `kind = "wikilink"`, and a consumer that wants only what the
+spec defines filters on it. A vault's notes usually carry no `type` either,
+which under the spec makes them not concepts; read such a directory with
+`--untyped keep` (`okf_read(root, untyped = "keep")`, `read_bundle(root,
+untyped="keep")`).
+
+### Current knowledge only
+
+`okf context --current-only` (and `current_only = TRUE` on `okf_context()` /
+`okf_search()`) applies the spec's filter to current knowledge: a deprecated
+concept, or one whose `status` is outside `draft` / `stable` / `deprecated`, is
+left out, and a deprecated concept that names a replacement with
+`superseded_by` is swapped for it. The result lists what was replaced and what
+was excluded. It is off by default.
+
 A `<source>` is a local directory, a **git URL** (github/gitlab/bitbucket, `.git`,
 or `git@`), or a **tar/zip archive** (local path or `http(s)` URL). Remote sources
 are fetched to a temp dir and cleaned up automatically; `--subdir` selects a
@@ -562,13 +616,16 @@ the author wrote beats fuzzy matches, and `okf context` costs nothing. See
 makes only mechanical, reported repairs (ISO timestamps, unique-match moved
 links) — never content.
 
-**What's "conformant"?** Parseable frontmatter with a non-empty `type` on every
-non-reserved file. Everything else is a finding, never a rejection.
+**What's "conformant"?** Every frontmatter block parses as a YAML mapping with
+unique keys, and `index.md` / `log.md` keep the structure the spec gives them.
+Everything else is a finding, never a rejection. A file with no `type` is not
+an error: it is not a concept.
 
-**My repo has a README and a `schema.md` that were never concepts.** List them
-in a `.okfignore` at the bundle root. An ignored file leaves the concept set and
-stays in the tree, so links to it still resolve; writing `type: Doc` on a README
-to silence the validator is the thing this exists to avoid.
+**My repo has a README and a `schema.md` that were never concepts.** Since OKF
+v0.3 a file with no `type` is skipped and reported as one `not_a_concept`
+warning. To say it on purpose, with no warning, list the file in a `.okfignore`
+at the bundle root; that also leaves out a file that does carry a `type`.
+Either way the file stays in the tree, so links to it still resolve.
 
 **Contributing?** See [CONTRIBUTING.md](CONTRIBUTING.md) — new bindings just need
 to reproduce the conformance corpus.
@@ -578,14 +635,16 @@ to reproduce the conformance corpus.
 The OKF tooling ecosystem appeared within weeks of the v0.1 spec and the
 authoring / validate / visualize niche is now well served. okf-ingest is
 deliberately positioned where the others aren't — a queryable catalog + RAG, in
-R and Python, plus the v0.2 trust, lifecycle and attestation semantics that
-consumers are asked to derive (SPEC §11) but generally don't:
+R and Python, plus the trust, lifecycle and attestation semantics that
+consumers are asked to derive (SPEC §11). The spec repository now ships its own
+validator and scanner as agent skills, and a community directory of OKF tools
+is kept at [okf.md/tools](https://okf.md/tools/):
 
 | Tool | Lang | Validate | Parse/graph | `[[wikilinks]]` | Queryable store | Embeddings / RAG |
 |------|------|:--:|:--:|:--:|:--:|:--:|
-| `GoogleCloudPlatform/open-knowledge-format` | Python | — | reference agent + HTML viz | — | — | — |
+| [`open-knowledge-format/open-knowledge-format`](https://github.com/open-knowledge-format/open-knowledge-format) (the spec) | Python | ✓ `validate.py` | reference agent, `scan.py`, HTML viz | — | — | — |
 | `serradura/okf` | Ruby | ✓ | ✓ + TUI, graph server, MCP | — | — | — |
-| `W4G1/okf` | Rust | ✓ | ✓ | — | — | — |
+| `W4G1/okf` | Rust | ✓ (v0.3, with a `--fix` migrator) | ✓ | — | — | — |
 | `sniperunder123/okf-knowledge` | Python (Claude Code skill) | ✓ | ✓ + **authoring & graph viz** | — | — | — |
 | WitsCode / okf.site | Node/web | ✓ | partial | — | — | — |
 | okf-skills / okf-skill | agent skills | ✓ | ✓ | — | — | — |

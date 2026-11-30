@@ -2,8 +2,7 @@
 type: Runbook
 title: Diff
 description: Deterministic concept-level changelog between two states of a bundle — drift since last ingest, or snapshot vs snapshot.
-timestamp: 2026-06-26T00:00:00Z
-generated: { by: hand, at: 2026-06-26T00:00:00Z }
+generated: { by: "team:okf-ingest", at: "2026-06-26T00:00:00Z" }
 status: stable
 tags: [diff, drift, changelog, ci]
 ---

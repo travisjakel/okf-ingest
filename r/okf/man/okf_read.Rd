@@ -4,7 +4,12 @@
 \alias{okf_read}
 \title{Read an OKF bundle from a directory into an in-memory representation.}
 \usage{
-okf_read(root, bundle_id = NULL, source_kind = "dir")
+okf_read(
+  root,
+  bundle_id = NULL,
+  source_kind = "dir",
+  untyped = c("skip", "keep")
+)
 }
 \arguments{
 \item{root}{Path to the bundle directory.}
@@ -12,11 +17,25 @@ okf_read(root, bundle_id = NULL, source_kind = "dir")
 \item{bundle_id}{Optional stable id; defaults to a hash of the root path.}
 
 \item{source_kind}{How the bundle was obtained (e.g. `"dir"`).}
+
+\item{untyped}{What to do with a `.md` file that has no frontmatter or no
+non-empty `type`. `"skip"` (the default) is OKF: the file is not a concept.
+`"keep"` reads it as a concept anyway, with no type -- an okf extension for
+a notes vault or any directory of markdown that was never written as OKF,
+where `"skip"` would leave nothing to read. Each kept file is reported as
+`untyped_concept`.}
 }
 \value{
 A list with `bundle_id`, `root`, `okf_version`, `source_kind`,
-  `concepts` (parsed per-file records), and `known` (all concept paths).
+  `concepts` (parsed per-file records), `known` (all concept paths), `files`
+  (every file in the tree), `dirs`, `ignored`, `not_concepts`, the SPEC 8.1
+  bundle metadata `title` / `description` / `license`, and `root_fallback`
+  (whether the declared version still allows the v0.2 path fallback).
 }
 \description{
-Read an OKF bundle from a directory into an in-memory representation.
+A `.md` file is a concept when it is not reserved (`index.md`, `log.md`), is
+not excluded by `.okfignore`, and has frontmatter with a non-empty `type`
+(SPEC 3.2). A file with no frontmatter or no `type` is skipped: it stays in
+the file set, so a link to it still resolves, and it is reported as
+`not_a_concept`, never as an error.
 }

@@ -1,11 +1,8 @@
 ---
-type: Index
+okf_version: "0.3"
 title: okf-ingest
-description: Map of the okf-ingest knowledge bundle — the project, documented as OKF.
-timestamp: 2026-09-17T00:00:00Z
-generated: { by: hand, at: 2026-09-17T00:00:00Z }
-status: stable
-tags: [okf, index]
+description: How okf-ingest reads, validates and queries Open Knowledge Format bundles. Use it for questions about the package's behaviour, its CLI and its conformance rules.
+license: Apache-2.0
 ---
 
 # okf-ingest — self-describing bundle
@@ -14,9 +11,10 @@ okf-ingest documented *as an OKF bundle* — dogfood: this folder is a real,
 conformant bundle you can ingest, render (`okf html` / `okf graph`), and check
 (`okf doctor`) with the tool itself.
 
-It is also written in **OKF v0.2**: every page carries `generated` and a SPEC
-5.4 `status`, citations go through [references](references/index.md) rather
-than reaching outside the bundle, and one figure the docs state is carried as an
+It is also written in **OKF v0.3**: the bundle declares its version, title,
+description and license here, every page carries `generated` and a SPEC 5.4
+`status`, citations go through [references](references/index.md) rather than
+reaching outside the bundle, and one figure the docs state is carried as an
 [Attested Computation](computations/corpus-size.md) instead of as a sentence. A
 package that implements the semantics should demonstrate them.
 
@@ -41,10 +39,11 @@ package that implements the semantics should demonstrate them.
 - [Doctor](doctor.md) — health & maintenance
 - [Diff](diff.md) — drift & snapshot changelog
 - [Rank](rank.md) — Personalized PageRank relevance (exact, deterministic)
-- [Trust & lifecycle](trust.md) — the v0.2 provenance families, and what not to migrate
+- [Trust & lifecycle](trust.md) — the provenance, trust and lifecycle families, and what a consumer derives
+- [Extensions](extensions.md) — every place the package reads more than the spec defines
 - [Attested Computations](computations.md) — SPEC 10: bind, run, prove
 
-## This bundle's own v0.2 machinery
+## This bundle's own attestation machinery
 
 - [Computations](computations/index.md) — figures carried as contracts
 - [References](references/index.md) — in-bundle stand-ins for outside sources

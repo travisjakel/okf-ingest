@@ -1,7 +1,10 @@
-function p = norm_path(p)
+function [p, ok] = norm_path(p)
 %NORM_PATH Collapse '.', '..' and empty segments; forward slashes only.
-%   Shared by resolve_link (links.m) and okf.resolve_path so the two can never
-%   drift apart.
+%   [P, OK] = OKF.INTERNAL.NORM_PATH(P). OK is false when '..' climbs out of
+%   the bundle root: SPEC 6 calls such a target external, and a consumer must
+%   not read it from the local file system. P is then ''.
+%   P may also be '' with OK true: that is the bundle root itself.
+ok = true;
 p = strrep(p, '\', '/');
 segs = strsplit(p, '/', 'CollapseDelimiters', false);
 out = {};
@@ -10,12 +13,19 @@ for i = 1:numel(segs)
     if isempty(s) || strcmp(s, '.')
         continue;
     elseif strcmp(s, '..')
-        if ~isempty(out)
-            out(end) = []; %#ok<AGROW>
+        if isempty(out)
+            p = '';
+            ok = false;
+            return;
         end
+        out(end) = [];
     else
         out{end + 1} = s; %#ok<AGROW>
     end
 end
-p = strjoin(out, '/');
+if isempty(out)
+    p = '';
+else
+    p = strjoin(out, '/');
+end
 end

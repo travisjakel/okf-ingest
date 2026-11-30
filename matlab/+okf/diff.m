@@ -65,10 +65,14 @@ for i = 1:numel(bun.concepts)
 end
 s.edges = {};
 s.broken = {};
+% Broken means the target names nothing. A reference to a real file, to a
+% directory or to a scope descriptor does not resolve to a concept, and is
+% not broken either.
 for i = 1:numel(lk)
     if lk(i).resolved
         s.edges{end + 1} = [lk(i).src_path '|' lk(i).dst_path]; %#ok<AGROW>
-    else
+    end
+    if strcmp(lk(i).target, 'missing')
         s.broken{end + 1} = [lk(i).src_path '|' lk(i).dst_raw]; %#ok<AGROW>
     end
 end

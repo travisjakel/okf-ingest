@@ -1,27 +1,26 @@
 ---
 type: Concept
 title: Trust & lifecycle
-description: The OKF v0.2 frontmatter families — generated, verified, sources, status, stale_after — and what a conforming consumer does with them.
-timestamp: 2026-09-17T00:00:00Z
-generated: { by: hand, at: 2026-09-17T00:00:00Z }
+description: The OKF frontmatter families — generated, verified, sources, status, stale_after — and what a conforming consumer does with them.
+generated: { by: "team:okf-ingest", at: "2026-11-30T00:00:00Z" }
 status: stable
-stale_after: 2027-09-17T00:00:00Z
+stale_after: "2027-09-17T00:00:00Z"
 sources:
   - id: okf-spec-v02
-    resource: https://github.com/GoogleCloudPlatform/open-knowledge-format
-    title: OKF v0.2, sections 5 and 6
+    resource: https://github.com/open-knowledge-format/open-knowledge-format
+    title: OKF v0.3, sections 5 to 7
   - id: trust-r
     resource: references/r-binding.md
     title: okf_trust / okf_sources / okf_computations (R)
   - id: trust-py
     resource: references/py-binding.md
     title: The Python mirror
-tags: [okf, trust, provenance, lifecycle, v0.2]
+tags: [okf, trust, provenance, lifecycle]
 ---
 
 # Trust & lifecycle
 
-OKF v0.2[^okf-spec-v02] adds five frontmatter families that say where a concept came from and
+OKF[^okf-spec-v02] has five frontmatter families that say where a concept came from and
 whether it can still be believed. `okf_trust()`[^trust-r] reads them; `okf_sources()`
 flattens the citations; [doctor](doctor.md) rules them. The Python binding
 mirrors all three[^trust-py].
@@ -34,20 +33,47 @@ mirrors all three[^trust-py].
 | `status` | `draft` / `stable` / `deprecated` | SPEC 5.4's closed vocabulary |
 | `stale_after` | an ISO-8601 instant | past this, re-verify before serving |
 
+## What a consumer derives
+
+`okf_trust()` returns one row per concept. Four of its columns are rules the
+spec states, not judgments:
+
+- **`trust_tier`** counts only *current* verification events: an event whose
+  `at` is at or after `generated.at` (SPEC 5.3). When an agent rewrites a
+  concept after a human review, the human did not read the new text, so the
+  concept is not human-reviewed until a person confirms it again. No current
+  event is `unverified`; current events by non-`human:` actors only is
+  `machine-confirmed`; a current event by a `human:<id>` actor is
+  `human-reviewed`. A `team:` actor does not identify a person, so it gives
+  `machine-confirmed`. An event that lacks `by` or a parseable `at` is ignored.
+- **`is_current`** is the SPEC 5.4 filter to current knowledge: true for
+  `stable` and `draft` (and for no status at all), false for `deprecated` and
+  for a status outside the vocabulary. `superseded_by` names the replacement of
+  a deprecated concept and is a [graph edge](links.md).
+- **`is_stale`** is `now >= stale_after`, an absolute instant. A `stale_after`
+  that does not parse counts as stale, never as fresh (SPEC 5.5).
+- **`status`** is one of the three spec values or missing. `status_raw` always
+  keeps what the author wrote.
+
+Before 0.14.0 the tier counted every verification event. The change can only
+move a concept to a lower tier, which is the safe direction.
+
 ## Permissive by design, and that is the trap
 
-A value that is not in the declared shape is **treated as absent**, not as an
-error. `status: archived` is read as no status at all; `sources: 3` is read as
-no sources. That is the spec-correct behaviour and it is also silent, so
-`okf doctor` reports both at `info` severity with the message "treated as
-absent" rather than letting them pass unremarked.
+A value that is not in the declared shape is not an error. `sources: 3` is read
+as no sources, and `okf doctor` says so at `info` severity rather than letting
+it pass unremarked. A `status` outside the vocabulary is different since v0.3:
+it is not read as absent, it is read as *not current*, and a consumer that
+filters to current knowledge will leave the concept out. A producer with its
+own status words keeps its lifecycle with `.okfstatus`, below.
 
 The expensive version of this is a *producer extension that occupies a family
 name*. A corpus writing `sources: 3` as a count is not merely unconformant — it
-can never use `sources` for what v0.2 means by it while the name is taken. Two
+can never use `sources` for what OKF means by it while the name is taken. Two
 bundles in the authoring estate had exactly this and had to be renamed
 (`n_sources:`, `verification_method:`) before they could record any real
-provenance.
+provenance. The spec now reserves a prefix for this: a key that starts with
+`x-` will never be defined by a future version.
 
 ## What NOT to migrate
 
@@ -58,19 +84,16 @@ true for a rendered corpus, an invention for a hand-written one. Adding it
 where no producer exists manufactures provenance, which is worse than having
 none.
 
-`stale_after` is an absolute instant (SPEC 5.5), so staleness is a plain
-comparison with no reference to when the concept was read. Since upstream PR #6
-(2026-08-21) every timestamp carries an explicit offset. A bare date (the
-pre-PR #6 form, still common in v0.2 bundles) reads as midnight UTC, so the
-concept goes stale no later than its writer meant. A local datetime with no
-offset has no instant and is ignored. Either form raises the doctor rule
-`timestamp_not_instant`, because a `stale_after` the consumer cannot read
-otherwise just looks like a concept that never goes stale.
+A timestamp has one of two forms (SPEC 5): a date-time with an explicit offset,
+or a date, which means the start of that day in UTC. A local date-time with no
+offset has no instant and is ignored; doctor names it as
+`timestamp_not_instant`, because a `stale_after` the consumer cannot read would
+otherwise just look like a concept that never goes stale.
 
 See [Attested Computations](computations.md) for the per-run half of the same
 idea, and [validate](validate.md) for the hard rules that sit under all of this.
 
-[^okf-spec-v02]: OKF v0.2, sections 5 and 6
+[^okf-spec-v02]: OKF v0.3, sections 5 to 7
 [^trust-r]: okf_trust / okf_sources / okf_computations (R)
 [^trust-py]: The Python mirror
 
@@ -86,7 +109,7 @@ and never-stale at once.
 `.okfignore`: one file at the bundle root, no cascade, `alias = spec` per line, `#`
 comments. The trust readers (Python `okf.trust`, R `okf_trust()`) apply it when deriving
 `status`; `status_raw` always keeps the value as written; an alias whose right-hand side
-is not in the SPEC vocabulary is ignored; a value with no alias still reads as absent and
+is not in the SPEC vocabulary is ignored; a value with no alias reads as not current and
 `doctor` still reports it as `status_not_spec_vocabulary` (the message now points at this
 file). A bundle without `.okfstatus` reads exactly as before. The five-port core
 (`okf_validate`, hashes, links) is untouched; conformance fixture `bundles/status_alias`.

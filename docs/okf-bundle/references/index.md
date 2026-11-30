@@ -1,13 +1,3 @@
----
-type: Index
-title: References
-description: In-bundle stand-ins for source material that lives outside the bundle.
-timestamp: 2026-09-17T00:00:00Z
-generated: { by: hand, at: 2026-09-17T00:00:00Z }
-status: stable
-tags: [okf, references]
----
-
 # References
 
 SPEC 6.3. A `sources[].resource` that is a relative path must resolve *inside*

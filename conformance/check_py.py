@@ -46,10 +46,19 @@ con2, s2 = okf.ingest(os.path.join(HERE, "bundles", "negative"))
 expn = json.load(open(os.path.join(HERE, "expected", "negative.json")))
 check("negative.conformant", s2["conformant"], expn["bundle"]["conformant"])
 check("negative.errors", s2["errors"], expn["validation"]["errors"])
-rules = dict(con2.execute(
-    "SELECT path, rule FROM okf_validation WHERE severity='error'").fetchall())
-for er in expn["validation"]["error_rules"]:
-    check(f"negative.{er['path']}", rules.get(er["path"]), er["rule"])
+check("negative.n_concepts", s2["n_concepts"], expn["bundle"]["n_concepts"])
+check("negative.n_conformant", s2["n_conformant"], expn["bundle"]["n_conformant"])
+check("negative.not_concepts", s2["not_concepts"], expn["bundle"]["not_concepts"])
+# One file can break two rules (log.md does), so compare path|rule pairs.
+check("negative.error_rules", sorted(f"{p}|{r}" for p, r in con2.execute(
+    "SELECT path, rule FROM okf_validation WHERE severity='error'").fetchall()),
+    sorted(f"{e['path']}|{e['rule']}" for e in expn["validation"]["error_rules"]))
+wn = dict(con2.execute("SELECT rule, COUNT(*) FROM okf_validation WHERE severity='warn' "
+                       "GROUP BY rule").fetchall())
+check("negative.warn_rule_counts", wn, expn["validation"]["warn_rule_counts"])
+check("negative.not_concepts_list",
+      okf.read_bundle(os.path.join(HERE, "bundles", "negative")).not_concepts,
+      expn["not_concepts"])
 con2.close()
 
 # --- wikilinks ([[name]] resolved by id/alias/title/stem; markdown unchanged) ---
@@ -240,15 +249,9 @@ cont, _ = okf.ingest(os.path.join(HERE, "bundles", expt["bundle"]))
 dd = _doctor(cont, now=expt["doctor"]["now"])
 check("doctor.score", dd["score"], expt["doctor"]["score"])
 check("doctor.rule_counts", dd["by_rule"], expt["doctor"]["rule_counts"])
-ni = [i for i in dd["issues"] if i["rule"] == "timestamp_not_instant"]
-check("doctor.not_instant.path", [i["path"] for i in ni], [expt["doctor"]["not_instant"]["path"]])
-check("doctor.not_instant.message", [i["message"] for i in ni],
-      [expt["doctor"]["not_instant"]["message"]])
+for fr in expt["doctor"]["forbidden_rules"]:
+    check("doctor.no_" + fr, fr in dd["by_rule"], False)
 cont.close()
-
-if fails:
-    print("FAIL\n  " + "\n  ".join(fails)); sys.exit(1)
-print("PASS — Python binding conformant on all fixtures")
 
 # --- .okfstatus producer aliases (R/Python surface only) ----------------------
 exs = json.load(open(os.path.join(HERE, "expected", "status_alias.json")))
@@ -263,3 +266,105 @@ dsa = _doctor(csa)
 check("status_alias.doctor.not_spec_paths",
       sorted(i["path"] for i in dsa["issues"] if i["rule"] == "status_not_spec_vocabulary"),
       exs["doctor_status_not_spec_paths"])
+
+# --- OKF v0.3: one fixture, one concept per rule that v0.3 changed ------------
+exv = json.load(open(os.path.join(HERE, "expected", "v03.json"), encoding="utf-8"))
+v03_dir = os.path.join(HERE, "bundles", "v03")
+bv = okf.read_bundle(v03_dir)
+NOW = exv["r_python_only"]["now"]
+c3, s3v = okf.ingest(v03_dir, ingested_at=NOW)
+check("v03.okf_version", bv.okf_version, exv["bundle"]["okf_version"])
+for k, want in exv["bundle"].items():
+    if k != "okf_version":
+        check("v03." + k, s3v[k], want)
+check("v03.root_fallback", bv.root_fallback, exv["root_fallback"])
+check("v03.not_concepts", bv.not_concepts, exv["not_concepts"])
+check("v03.concepts", sorted(c.path for c in bv.concepts if not c.reserved), exv["concepts"])
+rc3 = dict(c3.execute("SELECT rule, COUNT(*) FROM okf_validation GROUP BY rule").fetchall())
+check("v03.rule_counts", rc3, exv["validation"]["rule_counts"])
+for fr in exv["validation"]["forbidden_rules"]:
+    check("v03.no_" + fr, fr in rc3, False)
+check("v03.by_kind", dict(c3.execute(
+    "SELECT kind, COUNT(*) FROM okf_link GROUP BY kind").fetchall()), exv["links"]["by_kind"])
+check("v03.by_target", dict(c3.execute(
+    "SELECT target, COUNT(*) FROM okf_link GROUP BY target").fetchall()), exv["links"]["by_target"])
+l3 = c3.execute("SELECT src_path, dst_raw, dst_path FROM okf_link").fetchall()
+r3 = {r[0] + "|" + r[1]: r[2] for r in l3}
+for key, want in exv["resolutions"].items():
+    if key.startswith("_"):
+        continue
+    check("v03.has[" + key + "]", key in r3, True)
+    check("v03." + key, r3.get(key), want)
+for src, n in exv["link_rows_from"].items():
+    if src.startswith("_"):
+        continue
+    check("v03.rows_from[" + src + "]", sum(1 for r in l3 if r[0] == src), n)
+raws3 = {r[1] for r in l3}
+for bad in exv["must_not_extract"]:
+    check("v03.absent[" + bad + "]", bad in raws3, False)
+
+# R/Python surface: catalog metadata, trust, computations, doctor, context.
+rp = exv["r_python_only"]
+check("v03.metadata", dict(zip(("title", "description", "license"), c3.execute(
+    "SELECT title, description, license FROM okf_bundle").fetchone())), rp["metadata"])
+from okf.trust import computations as _computations  # noqa: E402
+t3 = {t["path"]: t for t in _trust(bv, now=NOW)}
+for pth, want in rp["trust"].items():
+    for k, w in want.items():
+        check(f"v03.trust[{pth}].{k}", t3[pth][k], w)
+cm3 = {c["path"]: c for c in _computations(bv, now=NOW)}
+for pth, want in rp["computations"].items():
+    for k, w in want.items():
+        check(f"v03.computation[{pth}].{k}", cm3[pth][k], w)
+d3 = _doctor(c3, now=NOW)
+check("v03.doctor.rule_counts", d3["by_rule"], rp["doctor_rule_counts"])
+check("v03.doctor.score", d3["score"], rp["doctor_score"])
+for pth, want in rp["tags"].items():
+    check(f"v03.tags[{pth}]", [c.tags for c in bv.concepts if c.path == pth][0], want)
+cx = okf.context(c3, current_only=True, max_tokens=10 ** 6, now=NOW)
+check("v03.context.replaced", cx["replaced"], rp["context_current_only"]["replaced"])
+check("v03.context.excluded", cx["excluded"], rp["context_current_only"]["excluded"])
+check("v03.context.n_included", len(cx["included"]), rp["context_current_only"]["n_included"])
+check("v03.context.default_keeps_all", len(okf.context(c3, max_tokens=10 ** 6)["included"]),
+      exv["bundle"]["n_concepts"])
+check("v03.search.current_only",
+      [r[0] for r in okf.search(c3, "metric", current_only=True)
+       if r[0] in ("metrics/old.md", "status/unknown.md")], [])
+check("v03.search.default_finds_deprecated",
+      "metrics/old.md" in [r[0] for r in okf.search(c3, "Retired")], True)
+c3.close()
+# untyped = "keep": the okf-ingest extension that reads a file with no type as a
+# concept anyway (a notes vault). Off by default; the spec reading is "skip".
+ck3, sk3 = okf.ingest(v03_dir, ingested_at=NOW, untyped="keep")
+check("v03.keep.n_concepts", sk3["n_concepts"], rp["untyped_keep"]["n_concepts"])
+check("v03.keep.not_concepts", sk3["not_concepts"], rp["untyped_keep"]["not_concepts"])
+check("v03.keep.errors", sk3["errors"], rp["untyped_keep"]["errors"])
+check("v03.keep.untyped_concept", ck3.execute(
+    "SELECT COUNT(*) FROM okf_validation WHERE rule='untyped_concept'").fetchone()[0],
+    rp["untyped_keep"]["untyped_concept"])
+ck3.close()
+
+# The root fallback is gated on the DECLARED version (SPEC 6.2, 12.1). The
+# v02_attested bundle declares none, so its six bare root-relative paths
+# resolve and are reported as path_root_relative. Declare 0.3 on a copy of the
+# same files and every one of them is a broken reference instead.
+_t2 = tempfile.mkdtemp()
+_cp = os.path.join(_t2, "v02_attested")
+shutil.copytree(os.path.join(HERE, "bundles", "v02_attested"), _cp)
+_ix = os.path.join(_cp, "index.md")
+_tx = open(_ix, encoding="utf-8").read()
+check("fallback_gate.fixture_declares_no_version", _tx.startswith("---"), False)
+with open(_ix, "w", encoding="utf-8", newline="\n") as _fh:
+    _fh.write('---\nokf_version: "0.3"\n---\n\n' + _tx)
+cf, _sf = okf.ingest(_cp)
+rcf = dict(cf.execute("SELECT rule, COUNT(*) FROM okf_validation GROUP BY rule").fetchall())
+check("fallback_gate.path_root_relative", rcf.get("path_root_relative", 0), 0)
+check("fallback_gate.broken_reference", rcf.get("broken_reference", 0),
+      expa["validation"]["rule_counts"]["broken_reference"]
+      + expa["validation"]["rule_counts"]["path_root_relative"])
+cf.close()
+shutil.rmtree(_t2, ignore_errors=True)
+
+if fails:
+    print("FAIL\n  " + "\n  ".join(fails)); sys.exit(1)
+print("PASS — Python binding conformant on all fixtures")

@@ -2,6 +2,7 @@
 // Mirrors conformance/check_py.py — collects every failure, then exits 1.
 // Usage: check_cpp <path-to-conformance-dir>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -39,7 +40,54 @@ static std::string opt_str(const std::optional<std::string>& o) {
     return o.value_or("");
 }
 
-int main(int argc, char** argv) {
+static std::vector<std::string> str_list(const json& a) {
+    std::vector<std::string> v;
+    for (const json& x : a) v.push_back(x.get<std::string>());
+    return v;
+}
+
+// rule -> number of findings; severity "" counts every finding.
+static json rule_counts(const std::vector<okf::Finding>& findings, const std::string& severity) {
+    json out = json::object();
+    for (const okf::Finding& f : findings) {
+        if (!severity.empty() && f.severity != severity) continue;
+        out[f.rule] = out.value(f.rule, 0) + 1;
+    }
+    return out;
+}
+
+// Every summary value an expected "bundle" block can name. A key that is not
+// here fails the check instead of being skipped.
+static json summary_json(const okf::Summary& s) {
+    return json{{"n_files", s.n_files},           {"n_concepts", s.n_concepts},
+                {"n_conformant", s.n_conformant}, {"conformant", s.conformant},
+                {"errors", s.errors},             {"warnings", s.warnings},
+                {"links_total", s.links_total},   {"links_broken", s.links_broken},
+                {"not_concepts", s.not_concepts}};
+}
+
+static void check_bundle_block(const std::string& prefix, const okf::Summary& s,
+                               const json& want) {
+    json got = summary_json(s);
+    for (auto it = want.begin(); it != want.end(); ++it) {
+        if (it.key().empty() || it.key()[0] == '_' || it.key() == "okf_version") continue;
+        if (!got.contains(it.key())) {
+            fails.push_back(prefix + "." + it.key() + ": the checker does not know this key");
+            continue;
+        }
+        check<json>(prefix + "." + it.key(), got[it.key()], it.value());
+    }
+}
+
+// The whole file, as bytes.
+static std::string read_bytes(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+static int run(int argc, char** argv) {
     if (argc != 2) {
         std::cerr << "usage: check_cpp <conformance-dir>\n";
         return 2;
@@ -51,6 +99,23 @@ int main(int argc, char** argv) {
                        "a9993e364706816aba3e25717850c26c9cd0d89d");
     check<std::string>("sha1.empty", okf::detail::sha1_hex(""),
                        "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+
+    // root_fallback unit checks (SPEC 6.2, 12.1): the v0.2 bundle-root reading
+    // of a bare path field is kept for a declared version <= 0.2, or none.
+    check<bool>("root_fallback[<absent>]", okf::root_fallback(std::nullopt), true);
+    for (const char* v : {"0.1", "0.2", "0.2.9", "0", " 0.2 ", "0.02", "0.x", "0.2-rc1", "",
+                          "draft", "v0.3", ".3"}) {
+        check<bool>(std::string("root_fallback[") + v + "]", okf::root_fallback(std::string(v)),
+                    true);
+    }
+    for (const char* v : {"0.3", "0.3.0", "0.10", "1", "1.0", "0.3-rc1", "1.0-rc1"}) {
+        check<bool>(std::string("root_fallback[") + v + "]", okf::root_fallback(std::string(v)),
+                    false);
+    }
+    // Reference definitions: neither angle bracket is a target character.
+    check<std::vector<std::string>>("refdef[<>]", okf::extract_links("[x]\n\n[x]: <>"), {});
+    check<std::vector<std::string>>("refdef[<a.md>]", okf::extract_links("[x]\n\n[x]: <a.md>"),
+                                    {"a.md"});
 
     // --- store (conformant) ---
     okf::Ingested ing = okf::ingest((here / "bundles/store").string());
@@ -110,13 +175,29 @@ int main(int argc, char** argv) {
                 expn["bundle"]["conformant"].get<bool>());
     check<std::size_t>("negative.errors", ing2.summary.errors,
                        expn["validation"]["errors"].get<std::size_t>());
-    for (const json& er : expn["validation"]["error_rules"]) {
-        std::string path = er["path"].get<std::string>();
-        std::string got_rule;
+    check<std::size_t>("negative.n_concepts", ing2.summary.n_concepts,
+                       expn["bundle"]["n_concepts"].get<std::size_t>());
+    check<std::size_t>("negative.n_conformant", ing2.summary.n_conformant,
+                       expn["bundle"]["n_conformant"].get<std::size_t>());
+    check<std::size_t>("negative.not_concepts", ing2.summary.not_concepts,
+                       expn["bundle"]["not_concepts"].get<std::size_t>());
+    {
+        // One file can break two rules (log.md does), so compare path|rule pairs.
+        std::vector<std::string> got_pairs, want_pairs;
         for (const okf::Finding& f : ing2.findings) {
-            if (f.severity == "error" && f.path == path) got_rule = f.rule;
+            if (f.severity == "error") got_pairs.push_back(f.path + "|" + f.rule);
         }
-        check<std::string>("negative." + path, got_rule, er["rule"].get<std::string>());
+        for (const json& er : expn["validation"]["error_rules"]) {
+            want_pairs.push_back(er["path"].get<std::string>() + "|" +
+                                 er["rule"].get<std::string>());
+        }
+        std::sort(got_pairs.begin(), got_pairs.end());
+        std::sort(want_pairs.begin(), want_pairs.end());
+        check<std::vector<std::string>>("negative.error_rules", got_pairs, want_pairs);
+        check<json>("negative.warn_rule_counts", rule_counts(ing2.findings, "warn"),
+                    expn["validation"]["warn_rule_counts"]);
+        check<std::vector<std::string>>("negative.not_concepts_list", ing2.bundle.not_concepts,
+                                        str_list(expn["not_concepts"]));
     }
 
     // --- wikilinks ---
@@ -405,6 +486,10 @@ int main(int argc, char** argv) {
                        expi["bundle"]["links_total"].get<std::size_t>());
     check<std::size_t>("ign.links_broken", ingi.summary.links_broken,
                        expi["bundle"]["links_broken"].get<std::size_t>());
+    // Every key of the expected block, which adds n_conformant and
+    // not_concepts: since OKF v0.3 a file with no frontmatter is not an error,
+    // so `not_concepts == 0` is what proves each ignore rule matched.
+    check_bundle_block("ign", ingi.summary, expi["bundle"]);
     check<std::vector<std::string>>("ign.ignored", ingi.bundle.ignored,
                                     strs(expi["ignored"]));
     {
@@ -436,6 +521,109 @@ int main(int argc, char** argv) {
         check<std::vector<std::string>>("ign.info_rules", infos, want);
     }
 
+    // --- OKF v0.3: one fixture, one concept per rule that v0.3 changed. The
+    // core part only; the `r_python_only` block is the R and Python surface.
+    okf::Ingested ingv3 = okf::ingest((here / "bundles/v03").string());
+    json exv = load(here / "expected/v03.json");
+    check<std::string>("v03.okf_version", opt_str(ingv3.bundle.okf_version),
+                       exv["bundle"]["okf_version"].get<std::string>());
+    check_bundle_block("v03", ingv3.summary, exv["bundle"]);
+    check<bool>("v03.root_fallback", ingv3.bundle.root_fallback(),
+                exv["root_fallback"].get<bool>());
+    check<std::vector<std::string>>("v03.not_concepts", ingv3.bundle.not_concepts,
+                                    str_list(exv["not_concepts"]));
+    {
+        std::vector<std::string> got_c;
+        for (const okf::Concept& cc : ingv3.bundle.concepts) {
+            if (!cc.reserved) got_c.push_back(cc.path);
+        }
+        std::sort(got_c.begin(), got_c.end());
+        check<std::vector<std::string>>("v03.concepts", got_c, str_list(exv["concepts"]));
+    }
+    {
+        // Exact maps: a rule, kind or target that is not expected fails too.
+        json rc3 = rule_counts(ingv3.findings, "");
+        check<json>("v03.rule_counts", rc3, exv["validation"]["rule_counts"]);
+        for (const json& fr : exv["validation"]["forbidden_rules"]) {
+            check<bool>("v03.no_" + fr.get<std::string>(), rc3.contains(fr.get<std::string>()),
+                        false);
+        }
+        json by_kind = json::object(), by_target = json::object();
+        for (const okf::Link& l : ingv3.links) {
+            by_kind[l.kind] = by_kind.value(l.kind, 0) + 1;
+            by_target[l.target] = by_target.value(l.target, 0) + 1;
+        }
+        check<json>("v03.by_kind", by_kind, exv["links"]["by_kind"]);
+        check<json>("v03.by_target", by_target, exv["links"]["by_target"]);
+    }
+    for (auto it = exv["resolutions"].begin(); it != exv["resolutions"].end(); ++it) {
+        if (!it.key().empty() && it.key()[0] == '_') continue;
+        std::size_t bar = it.key().find('|');
+        std::string src = it.key().substr(0, bar), raw = it.key().substr(bar + 1);
+        bool has = false;
+        json got = nullptr;
+        for (const okf::Link& l : ingv3.links) {
+            if (l.src_path == src && l.dst_raw == raw) {
+                has = true;
+                got = l.dst_path ? json(*l.dst_path) : json(nullptr);
+            }
+        }
+        // The row must exist AND point where expected (null is a real answer).
+        check<bool>("v03.has[" + it.key() + "]", has, true);
+        check<json>("v03." + it.key(), got, it.value());
+    }
+    for (auto it = exv["link_rows_from"].begin(); it != exv["link_rows_from"].end(); ++it) {
+        if (!it.key().empty() && it.key()[0] == '_') continue;
+        std::size_t got = 0;
+        for (const okf::Link& l : ingv3.links) {
+            if (l.src_path == it.key()) ++got;
+        }
+        check<std::size_t>("v03.rows_from[" + it.key() + "]", got, it.value().get<std::size_t>());
+    }
+    for (const json& b : exv["must_not_extract"]) {
+        std::string bad = b.get<std::string>();
+        bool present = false;
+        for (const okf::Link& l : ingv3.links) {
+            if (l.dst_raw == bad) present = true;
+        }
+        check<bool>("v03.absent[" + bad + "]", present, false);
+    }
+
+    // --- The root fallback is gated on the DECLARED version (SPEC 6.2, 12.1).
+    // The v02_attested bundle declares none, so its six bare root-relative
+    // paths resolve and are reported as path_root_relative. Declare 0.3 on a
+    // copy of the same files and every one of them is a broken reference.
+    {
+        auto ticks = std::chrono::steady_clock::now().time_since_epoch().count();
+        fs::path tmp = fs::temp_directory_path() /
+                       ("okf_gate_" + std::to_string(static_cast<long long>(ticks)));
+        fs::path cp = tmp / "v02_attested";
+        try {
+            fs::create_directories(tmp);
+            fs::copy(here / "bundles/v02_attested", cp, fs::copy_options::recursive);
+            std::string tx = read_bytes(cp / "index.md");
+            check<bool>("fallback_gate.fixture_declares_no_version", tx.rfind("---", 0) == 0,
+                        false);
+            {
+                std::ofstream outf(cp / "index.md", std::ios::binary | std::ios::trunc);
+                outf << "---\nokf_version: \"0.3\"\n---\n\n" << tx;
+            }
+            okf::Ingested ingg = okf::ingest(cp.string());
+            json rcg = rule_counts(ingg.findings, "");
+            check<bool>("fallback_gate.root_fallback", ingg.bundle.root_fallback(), false);
+            check<std::size_t>("fallback_gate.path_root_relative",
+                               rcg.value("path_root_relative", std::size_t{0}), 0);
+            check<std::size_t>(
+                "fallback_gate.broken_reference", rcg.value("broken_reference", std::size_t{0}),
+                expa["validation"]["rule_counts"]["broken_reference"].get<std::size_t>() +
+                    expa["validation"]["rule_counts"]["path_root_relative"].get<std::size_t>());
+        } catch (const std::exception& e) {
+            fails.push_back(std::string("fallback_gate: ") + e.what());
+        }
+        std::error_code ec;
+        fs::remove_all(tmp, ec);
+    }
+
     if (!fails.empty()) {
         std::cout << "FAIL\n";
         for (const std::string& f : fails) std::cout << "  " << f << "\n";
@@ -443,4 +631,17 @@ int main(int argc, char** argv) {
     }
     std::cout << "PASS — C++ binding conformant on all fixtures\n";
     return 0;
+}
+
+int main(int argc, char** argv) {
+    // An exception that escapes main ends the process with no message at all
+    // (0xc0000409 on mingw), so name it and fail like any other check.
+    try {
+        return run(argc, argv);
+    } catch (const std::exception& e) {
+        std::cout << "FAIL\n  unhandled exception: " << e.what() << "\n";
+    } catch (...) {
+        std::cout << "FAIL\n  unhandled exception of unknown type\n";
+    }
+    return 1;
 }

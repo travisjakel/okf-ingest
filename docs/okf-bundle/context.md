@@ -2,8 +2,7 @@
 type: Concept
 title: Context
 description: The index-first, link-following primitive — assemble a bundle slice for an LLM to read directly, no embeddings.
-timestamp: 2026-06-23T00:00:00Z
-generated: { by: hand, at: 2026-06-23T00:00:00Z }
+generated: { by: "team:okf-ingest", at: "2026-11-30T00:00:00Z" }
 status: stable
 tags: [context, llm, graph]
 ---
@@ -24,3 +23,12 @@ With `--rank ppr`, selection is relevance-weighted by [rank](rank.md)
 instead of BFS discovery order. With `--query "..."` you skip choosing a
 start concept entirely: lexical seeds feed multi-seed PPR -- deterministic
 hybrid retrieval, no embeddings.
+
+With `--current-only`, the SPEC 5.4 filter to current knowledge applies: a
+deprecated concept, or one whose `status` is outside the vocabulary, is left
+out, and a deprecated concept that names a replacement with `superseded_by` is
+swapped for that replacement in place. It is off by default, because a
+deprecated concept is still a real link target and a bundle whose producer
+writes its own status words would otherwise lose every page. The result lists
+what was replaced and what was excluded, so the filter is never silent. See
+[trust & lifecycle](trust.md).

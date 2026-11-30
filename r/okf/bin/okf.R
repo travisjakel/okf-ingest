@@ -69,6 +69,10 @@ optval <- function(name, default = NULL) {
   default
 }
 out_json <- flag("--json")
+# What to do with a .md that has no frontmatter or no type: "skip" (OKF, SPEC
+# 3.2: not a concept) or "keep" (read it as a concept anyway).
+untyped <- optval("--untyped", "skip")
+if (!(untyped %in% c("skip", "keep"))) { cat("--untyped must be skip or keep\n"); quit(status = 2) }
 emit <- function(x) if (out_json) cat(jsonlite::toJSON(x, auto_unbox = TRUE, pretty = TRUE), "\n")
 
 usage <- function(code = 2) {
@@ -85,13 +89,14 @@ pos <- args[2]
 
 if (cmd == "validate") {
   if (is.na(pos)) usage()
-  rd  <- okf_read(pos)
+  rd  <- okf_read(pos, untyped = untyped)
   val <- okf_validate(rd)
   nerr <- sum(val$severity == "error"); nwarn <- sum(val$severity == "warn")
   conf <- nerr == 0
   if (out_json) {
     emit(list(bundle = pos, conformant = conf, errors = nerr, warnings = nwarn,
-              ignored = as.list(rd$ignored),
+              okf_version = if (is.na(rd$okf_version)) NULL else rd$okf_version,
+              ignored = as.list(rd$ignored), not_concepts = as.list(rd$not_concepts),
               findings = if (nrow(val)) val else list()))
   } else {
     cat(sprintf("bundle: %s\nconformant: %s  (errors: %d, warnings: %d)\n",
@@ -104,6 +109,12 @@ if (cmd == "validate") {
       cat(sprintf("ignored: %d file(s) via .okfignore (%s%s)\n",
                   length(rd$ignored), paste(head(rd$ignored, 3), collapse = ", "),
                   if (length(rd$ignored) > 3) ", ..." else ""))
+    # The same goes for a file that is not a concept (SPEC 3.2): it is skipped,
+    # so say how many were.
+    if (length(rd$not_concepts))
+      cat(sprintf("not concepts: %d file(s) with no frontmatter or no type (%s%s)\n",
+                  length(rd$not_concepts), paste(head(rd$not_concepts, 3), collapse = ", "),
+                  if (length(rd$not_concepts) > 3) ", ..." else ""))
     if (nrow(val)) for (i in seq_len(nrow(val)))
       cat(sprintf("  [%-5s] %-22s %s — %s\n", val$severity[i], val$rule[i], val$path[i], val$message[i]))
   }
@@ -112,7 +123,7 @@ if (cmd == "validate") {
 } else if (cmd == "ingest") {
   if (is.na(pos)) usage()
   db <- optval("--db", ":memory:")
-  res <- okf_ingest(pos, db_path = db, bundle_id = optval("--id"),
+  res <- okf_ingest(pos, untyped = untyped, db_path = db, bundle_id = optval("--id"),
                     subdir = optval("--subdir"), branch = optval("--branch"),
                     incremental = flag("--incremental"))
   DBI::dbDisconnect(res$con, shutdown = TRUE)
@@ -144,7 +155,7 @@ if (cmd == "validate") {
   if (grepl("\\.duckdb$", pos) && file.exists(pos)) {
     con <- DBI::dbConnect(duckdb::duckdb(), dbdir = pos, read_only = TRUE)
   } else {
-    res <- okf_ingest(pos, subdir = optval("--subdir"), branch = optval("--branch"))
+    res <- okf_ingest(pos, untyped = untyped, subdir = optval("--subdir"), branch = optval("--branch"))
     con <- res$con
   }
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
@@ -153,7 +164,8 @@ if (cmd == "validate") {
                      max_tokens = as.integer(optval("--max-tokens", "8000")),
                      include_index = !flag("--no-index"),
                      rank = optval("--rank", "bfs"),
-                     query = optval("--query"))
+                     query = optval("--query"),
+                     current_only = flag("--current-only"))
   cat(ctx$text)
   cat(sprintf("\n<!-- okf context: %d concepts, ~%d tokens, %d omitted -->\n",
               length(ctx$included), ctx$est_tokens, length(ctx$omitted)), file = stderr())
@@ -165,7 +177,7 @@ if (cmd == "validate") {
   if (grepl("\\.duckdb$", pos) && file.exists(pos)) {
     con <- DBI::dbConnect(duckdb::duckdb(), dbdir = pos, read_only = TRUE)
   } else {
-    res <- okf_ingest(pos, subdir = optval("--subdir"), branch = optval("--branch"))
+    res <- okf_ingest(pos, untyped = untyped, subdir = optval("--subdir"), branch = optval("--branch"))
     con <- res$con
   }
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
@@ -181,7 +193,7 @@ if (cmd == "validate") {
   out <- optval("--out"); if (is.null(out)) { cat("graph: need --out <file.html>\n"); quit(status = 2) }
   if (grepl("\\.duckdb$", pos) && file.exists(pos)) {
     con <- DBI::dbConnect(duckdb::duckdb(), dbdir = pos, read_only = TRUE)
-  } else { res <- okf_ingest(pos, subdir = optval("--subdir"), branch = optval("--branch")); con <- res$con }
+  } else { res <- okf_ingest(pos, untyped = untyped, subdir = optval("--subdir"), branch = optval("--branch")); con <- res$con }
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   okf_graph_html(con, out, site_title = optval("--title"))
   quit(status = 0)
@@ -190,7 +202,7 @@ if (cmd == "validate") {
   if (is.na(pos)) usage()
   if (grepl("\\.duckdb$", pos) && file.exists(pos)) {
     con <- DBI::dbConnect(duckdb::duckdb(), dbdir = pos, read_only = TRUE)
-  } else { res <- okf_ingest(pos, subdir = optval("--subdir"), branch = optval("--branch")); con <- res$con }
+  } else { res <- okf_ingest(pos, untyped = untyped, subdir = optval("--subdir"), branch = optval("--branch")); con <- res$con }
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   if (flag("--mermaid")) cat(okf_graph_mermaid(con), "\n") else cat(okf_graph_json(con, pretty = TRUE), "\n")
   quit(status = 0)
@@ -200,7 +212,7 @@ if (cmd == "validate") {
   concept <- args[3]
   if (grepl("\\.duckdb$", pos) && file.exists(pos)) {
     con <- DBI::dbConnect(duckdb::duckdb(), dbdir = pos, read_only = TRUE)
-  } else { res <- okf_ingest(pos, subdir = optval("--subdir"), branch = optval("--branch")); con <- res$con }
+  } else { res <- okf_ingest(pos, untyped = untyped, subdir = optval("--subdir"), branch = optval("--branch")); con <- res$con }
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   im <- okf_impact(con, concept)
   if (out_json) emit(im)
@@ -221,7 +233,7 @@ if (cmd == "validate") {
     else cat("  no safely-fixable issues\n")
   }
   if (is_db) con <- DBI::dbConnect(duckdb::duckdb(), dbdir = pos, read_only = TRUE)
-  else { res <- okf_ingest(pos, subdir = optval("--subdir"), branch = optval("--branch")); con <- res$con }
+  else { res <- okf_ingest(pos, untyped = untyped, subdir = optval("--subdir"), branch = optval("--branch")); con <- res$con }
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   sd <- optval("--stale-days"); now <- if (!is.null(sd)) format(Sys.time(), "%Y-%m-%dT%H:%M:%SZ", tz = "UTC") else NULL
   rep <- okf_doctor(con, now = now, stale_days = if (!is.null(sd)) as.integer(sd) else NULL)
@@ -242,22 +254,25 @@ if (cmd == "validate") {
           stop("trust/computations read a bundle, not a catalog: pass the bundle directory")
         else { f <- okf_fetch(pos, subdir = optval("--subdir"), branch = optval("--branch"))
                on.exit(f$cleanup(), add = TRUE)
-               okf_read(f$dir, source_kind = f$source_kind) }
+               okf_read(f$dir, source_kind = f$source_kind, untyped = untyped) }
   now <- optval("--now")
   dash <- function(x) if (length(x) != 1L || is.na(x) || !nzchar(x)) "-" else x
   df <- if (cmd == "trust") okf_trust(rd, now = now) else okf_computations(rd, now = now)
   if (out_json) emit(df)
   else if (cmd == "trust")
     for (i in seq_len(nrow(df)))
-      cat(sprintf("%-46s %-11s %-16s %s%s
-", df$path[i], dash(df$status[i]),
-                  df$trust_tier[i], if (isTRUE(df$is_stale[i])) "STALE " else "",
+      cat(sprintf("%-46s %-11s %-16s %s%s%s
+", df$path[i],
+                  if (is.na(df$status[i])) dash(df$status_raw[i]) else df$status[i],
+                  df$trust_tier[i], if (isTRUE(df$is_current[i])) "" else "NOT-CURRENT ",
+                  if (isTRUE(df$is_stale[i])) "STALE " else "",
                   dash(df$verified_at[i])))
   else
     for (i in seq_len(nrow(df)))
-      cat(sprintf("%-40s runtime=%-10s form=%-7s params=%d executor=%s attester=%s
+      cat(sprintf("%-40s runtime=%-10s form=%-7s params=%d attestable=%-3s executor=%s attester=%s
 ",
                   df$path[i], dash(df$runtime[i]), df$form[i], df$n_parameters[i],
+                  if (isTRUE(df$attestable[i])) "yes" else "no",
                   dash(df$executor[i]), dash(df$attester[i])))
   quit(status = 0)
 
@@ -265,7 +280,7 @@ if (cmd == "validate") {
   if (is.na(pos) || is.na(args[3])) { cat("rank: usage: okf rank <bundle|db> <concept> [-k N]\n"); quit(status = 2) }
   if (grepl("\\.duckdb$", pos) && file.exists(pos)) {
     con <- DBI::dbConnect(duckdb::duckdb(), dbdir = pos, read_only = TRUE)
-  } else { res <- okf_ingest(pos, subdir = optval("--subdir"), branch = optval("--branch")); con <- res$con }
+  } else { res <- okf_ingest(pos, untyped = untyped, subdir = optval("--subdir"), branch = optval("--branch")); con <- res$con }
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   rk <- okf_rank(con, args[3], k = as.integer(optval("-k", "20")))
   if (out_json) emit(rk)
@@ -275,7 +290,7 @@ if (cmd == "validate") {
 
 } else if (cmd == "diff") {
   if (is.na(pos) || is.na(args[3])) { cat("diff: usage: okf diff <a> <b>  (each side a bundle dir or .duckdb catalog)\n"); quit(status = 2) }
-  d <- okf_diff(pos, args[3])
+  d <- okf_diff(pos, args[3], untyped = untyped)
   if (out_json) emit(d)
   else {
     s <- d$summary

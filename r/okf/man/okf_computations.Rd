@@ -16,7 +16,10 @@ A data.frame with `path`, `title`, `runtime`, `computation_path`,
   `computation` (the text, from whichever form is present), `form`
   (`inline`/`file`/`none`/`both`), `n_parameters`, `parameters` (JSON),
   `executor`, `receipt` (JSON), `attester`, plus `status`, `stale_after`,
-  `is_stale` and `trust_tier` from [okf_trust()].
+  `is_stale` and `trust_tier` from [okf_trust()], and `attestable`: SPEC 10.2
+  and 10.3 say a value MUST NOT be shown as attested without a `runtime` and
+  an attester, and that a computation which cannot be found makes the concept
+  not attestable.
 }
 \description{
 Reads and binds only -- nothing here executes or attests anything. The

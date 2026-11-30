@@ -1,16 +1,32 @@
 function out = links(b)
 %LINKS The concept graph. Three edge sources, in this order: markdown links
-%   (externals skipped), wikilinks, and the path-valued frontmatter fields of
-%   SPEC 6.2. The last group carries the derivation and execution edges, which
-%   appear nowhere in the body.
-%   Rows: src_path, dst_raw, dst_path ('' unless it resolves to a concept),
-%   resolved, kind (body|wikilink|resource|source|computation|executor|
-%   attester), target (concept|file|scope|missing).
+%   (inline and reference-style), [[wikilink]] references, and the path
+%   fields of SPEC 6.2. Wikilinks are an okf-ingest extension -- SPEC 6.1
+%   says they "are not links in OKF" -- and carry kind 'wikilink' so a
+%   consumer can leave them out. The last group carries the derivation and
+%   execution edges, which appear nowhere in the body.
+%   Rows: src_path, dst_raw (always the text as written), dst_path ('' unless
+%   it resolves to a concept), resolved, kind (body|wikilink|resource|source|
+%   computation|executor|attester|superseded_by), target.
+%
+%   target says what the reference points at: 'concept' (the only case that
+%   forms a graph edge), 'file' (a real non-concept file in the bundle, such
+%   as an attester .py -- present, so not broken), 'dir' (a directory of the
+%   bundle, which an index entry links to on purpose), 'scope' (a SPEC 5.1
+%   scope descriptor, not a path at all), or 'missing'.
+%
+%   No row at all: an external target (a URI scheme or '//'), a bare
+%   #fragment in a body, and a target that climbs out of the bundle root.
 idx = wiki_index(b.concepts);
 if isfield(b, 'files') && ~isempty(b.files)
     targets = b.files;
 else
     targets = b.known;
+end
+if isfield(b, 'dirs')
+    dirs = b.dirs;
+else
+    dirs = {};
 end
 out = struct('src_path', {}, 'dst_raw', {}, 'dst_path', {}, 'resolved', {}, ...
              'kind', {}, 'target', {});
@@ -18,19 +34,22 @@ for i = 1:numel(b.concepts)
     c = b.concepts(i);
     for j = 1:numel(c.links_raw)
         raw = c.links_raw{j};
-        if is_external(raw)
+        if okf.internal.is_external(raw)
             continue;
         end
-        dst = resolve_link(raw, c.path, b.known);
-        if ~isempty(dst)
-            tgt = 'concept';
+        [p, state] = okf.internal.target_path(raw, c.path);
+        if ~strcmp(state, 'path')
+            % A bare #fragment points at its own page, and a target that
+            % leaves the bundle root is external (SPEC 6): neither is an
+            % edge, and neither is broken. Body links never use the root
+            % fallback.
+            continue;
+        end
+        tgt = okf.internal.classify(p, b.known, targets, dirs);
+        if strcmp(tgt, 'concept')
+            dst = p;
         else
-            [rp, ~] = okf.resolve_path(raw, c.path, targets);
-            if ~isempty(rp)
-                tgt = 'file';
-            else
-                tgt = 'missing';
-            end
+            dst = '';
         end
         out(end + 1) = struct('src_path', c.path, 'dst_raw', raw, ...
                               'dst_path', dst, 'resolved', ~isempty(dst), ...
@@ -50,13 +69,17 @@ for i = 1:numel(b.concepts)
     end
 end
 % Frontmatter edges are appended last, so body-link ordering is untouched.
+fb = true;
+if isfield(b, 'okf_version')
+    fb = okf.root_fallback(b.okf_version);
+end
 for i = 1:numel(b.concepts)
     c = b.concepts(i);
     fps = okf.fm_paths(c.frontmatter);
     for j = 1:numel(fps)
         kind = fps{j}{1};
         raw = fps{j}{2};
-        if is_external(raw)
+        if okf.internal.is_external(raw)
             continue;
         end
         if strcmp(kind, 'source') && okf.is_scope(raw)
@@ -65,22 +88,25 @@ for i = 1:numel(b.concepts)
                                   'kind', kind, 'target', 'scope'); %#ok<AGROW>
             continue;
         end
-        [rp, ~] = okf.resolve_path(raw, c.path, targets);
-        if isempty(rp)
+        [rp, how] = okf.resolve_path(raw, c.path, targets, fb, dirs);
+        if strcmp(how, 'external')
+            continue;
+        end
+        if isempty(how)
             out(end + 1) = struct('src_path', c.path, 'dst_raw', raw, ...
                                   'dst_path', '', 'resolved', false, ...
                                   'kind', kind, 'target', 'missing'); %#ok<AGROW>
             continue;
         end
-        if any(strcmp(rp, b.known))
-            out(end + 1) = struct('src_path', c.path, 'dst_raw', raw, ...
-                                  'dst_path', rp, 'resolved', true, ...
-                                  'kind', kind, 'target', 'concept'); %#ok<AGROW>
+        tgt = okf.internal.classify(rp, b.known, targets, dirs);
+        if strcmp(tgt, 'concept')
+            dst = rp;
         else
-            out(end + 1) = struct('src_path', c.path, 'dst_raw', raw, ...
-                                  'dst_path', '', 'resolved', false, ...
-                                  'kind', kind, 'target', 'file'); %#ok<AGROW>
+            dst = '';
         end
+        out(end + 1) = struct('src_path', c.path, 'dst_raw', raw, ...
+                              'dst_path', dst, 'resolved', ~isempty(dst), ...
+                              'kind', kind, 'target', tgt); %#ok<AGROW>
     end
 end
 end
@@ -181,38 +207,4 @@ for k = 1:4
         return;
     end
 end
-end
-
-function dst = resolve_link(raw, src_rel, known)
-hash_i = find(raw == '#', 1);
-if ~isempty(hash_i)
-    t = raw(1:hash_i - 1);
-else
-    t = raw;
-end
-if ~isempty(t) && t(1) == '/'
-    cand = t(2:end);
-else
-    slash = find(src_rel == '/', 1, 'last');
-    if isempty(slash)
-        cand = t;
-    else
-        cand = [src_rel(1:slash) t];
-    end
-end
-cand = okf.internal.norm_path(cand);
-if any(strcmp(cand, known))
-    dst = cand;
-else
-    dst = '';
-end
-end
-
-
-function tf = is_external(raw)
-hash_i = find(raw == '#', 1);
-if ~isempty(hash_i)
-    raw = raw(1:hash_i - 1);
-end
-tf = ~isempty(regexp(raw, '^[a-zA-Z][a-zA-Z0-9+.-]*:', 'once'));
 end

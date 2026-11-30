@@ -2,9 +2,9 @@
 % Please edit documentation in R/okf.R
 \name{okf_resolve_path}
 \alias{okf_resolve_path}
-\title{Resolve a path-valued frontmatter field to a bundle-relative path.}
+\title{Resolve a path field to a bundle-relative path.}
 \usage{
-okf_resolve_path(raw, src_rel, targets)
+okf_resolve_path(raw, src_rel, targets, fallback = TRUE, dirs = character(0))
 }
 \arguments{
 \item{raw}{The field value as written.}
@@ -12,16 +12,26 @@ okf_resolve_path(raw, src_rel, targets)
 \item{src_rel}{Bundle-relative path of the concept carrying the field.}
 
 \item{targets}{Character vector of candidate bundle-relative paths.}
+
+\item{fallback}{Whether a value that does not resolve from its own file may
+be tried from the bundle root.}
+
+\item{dirs}{Character vector of the bundle's directories; a path field may
+name one.}
 }
 \value{
-A list with `path` (or `NA`) and `how` (`"spec"`, `"root"`, or `NA`).
+A list with `path` (or `NA`) and `how`: `"spec"`, `"root"`,
+  `"external"` (the value leaves the bundle root) or `NA` (it names nothing).
 }
 \description{
-Applies the SPEC 6.2 reading first (a leading `/` is bundle-relative,
-otherwise the path is relative to the concept's own directory). If that
-finds nothing, falls back to interpreting the path against the bundle root.
-The fallback exists because the reference bundles write root-relative paths
-*without* the leading slash -- all 12 frontmatter paths in upstream's
-`acme_retail` resolve that way and none resolve the spec-literal way -- and
-a consumer is required to be permissive (SPEC 11).
+SPEC 6 first: a leading `/` is from the bundle root, anything else from the
+directory of the concept's own file. If that names nothing and `fallback` is
+set, the value is tried from the bundle root.
+}
+\details{
+The fallback is the v0.2 reading. Upstream's v0.2 reference bundles wrote
+root-relative paths *without* the leading slash (12 of 12 in `acme_retail`),
+so v0.3 keeps it for a bundle that declares `okf_version` 0.2 or earlier, or
+no version, and for no other (SPEC 6.2, 12.1). Pass
+`fallback = rd$root_fallback`.
 }

@@ -33,15 +33,19 @@ def _state_from_con(con, bundle_id: Optional[str] = None) -> dict:
     cps = {p: {"type": t, "title": ti, "content_hash": h} for p, t, ti, h in con.execute(
         "SELECT path, type, title, content_hash FROM okf_concept WHERE bundle_id = ?",
         [bundle_id]).fetchall()}
+    # `target` arrived in 0.12.0. A catalog older than that knows only whether
+    # a link resolved, so every unresolved link counts as broken there.
+    cols = {r[0] for r in con.execute("DESCRIBE okf_link").fetchall()}
+    tcol = "target" if "target" in cols else "CASE WHEN resolved THEN 'concept' ELSE 'missing' END"
     lks = con.execute(
-        "SELECT src_path, dst_raw, dst_path, resolved FROM okf_link WHERE bundle_id = ?",
+        f"SELECT src_path, dst_raw, dst_path, resolved, {tcol} FROM okf_link WHERE bundle_id = ?",
         [bundle_id]).fetchall()
-    edges = {(s, dp) for s, _, dp, res in lks if res}
-    broken = {(s, dr) for s, dr, _, res in lks if not res}
+    edges = {(s, dp) for s, _, dp, res, _t in lks if res}
+    broken = {(s, dr) for s, dr, _, _res, tg in lks if tg == "missing"}
     return {"concepts": cps, "edges": edges, "broken": broken}
 
 
-def bundle_state(x: Any, bundle_id: Optional[str] = None) -> dict:
+def bundle_state(x: Any, bundle_id: Optional[str] = None, untyped: str = "skip") -> dict:
     """Normalize one diff side (dir / Bundle / .duckdb path / connection) to a
     comparable state: concepts {path -> type/title/content_hash}, resolved edge
     set, and broken-link set."""
@@ -56,7 +60,7 @@ def bundle_state(x: Any, bundle_id: Optional[str] = None) -> dict:
     if isinstance(x, Bundle):
         b = x
     elif isinstance(x, str) and os.path.isdir(x):
-        b = read_bundle(x)
+        b = read_bundle(x, untyped=untyped)
     else:
         raise ValueError(
             "diff side must be a bundle dir, read_bundle() Bundle, .duckdb path, or connection")
@@ -64,7 +68,10 @@ def bundle_state(x: Any, bundle_id: Optional[str] = None) -> dict:
            for c in b.concepts}
     lk = _links(b)
     edges = {(l["src_path"], l["dst_path"]) for l in lk if l["resolved"]}
-    broken = {(l["src_path"], l["dst_raw"]) for l in lk if not l["resolved"]}
+    # Broken means the target names nothing. A reference to a real file, to a
+    # directory or to a scope descriptor does not resolve to a concept, and is
+    # not broken either.
+    broken = {(l["src_path"], l["dst_raw"]) for l in lk if l["target"] == "missing"}
     return {"concepts": cps, "edges": edges, "broken": broken}
 
 
@@ -82,7 +89,7 @@ def _pair_diff(a: set, b: set, cols) -> list:
 
 
 def diff(a: Any, b: Any, bundle_id_a: Optional[str] = None,
-         bundle_id_b: Optional[str] = None) -> dict:
+         bundle_id_b: Optional[str] = None, untyped: str = "skip") -> dict:
     """Concept-level diff between two states of an OKF knowledge base.
 
     Reports concepts added / removed / changed (by body content_hash),
@@ -90,8 +97,8 @@ def diff(a: Any, b: Any, bundle_id_a: Optional[str] = None,
     removed, links newly broken or fixed). Fully deterministic: pure hash and
     set comparison, all output sorted, no wall clock.
     """
-    sa = bundle_state(a, bundle_id_a)
-    sb = bundle_state(b, bundle_id_b)
+    sa = bundle_state(a, bundle_id_a, untyped)
+    sb = bundle_state(b, bundle_id_b, untyped)
     ca, cb = sa["concepts"], sb["concepts"]
 
     added = sorted(set(cb) - set(ca))

@@ -12,7 +12,8 @@ okf_ingest(
   source_kind = "dir",
   subdir = NULL,
   branch = NULL,
-  incremental = FALSE
+  incremental = FALSE,
+  untyped = c("skip", "keep")
 )
 }
 \arguments{
@@ -38,6 +39,9 @@ prior ingest of the same bundle into `db_path` (added/removed handled too);
 links and validation are always recomputed (they are graph-global). Falls
 back to a full load if the bundle is not already present. The `summary`
 then includes `changed`/`added`/`removed`/`cached` counts.}
+
+\item{untyped}{Passed to [okf_read()]: `"skip"` (OKF, the default) or
+`"keep"` (read a file with no `type` as a concept anyway).}
 }
 \value{
 A list with the open `con`, the `bundle_id`, and a `summary`

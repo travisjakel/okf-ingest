@@ -33,14 +33,67 @@ test_that("graph helpers are deterministic and consistent", {
   expect_match(okf_graph_mermaid(con), "graph LR")
 })
 
-test_that("validate flags a missing type and doctor scores health", {
-  res <- okf_ingest(make_bundle(bad = TRUE)); con <- res$con
+test_that("a file with no type is not a concept, and doctor scores health", {
+  d <- make_bundle(bad = TRUE)
+  res <- okf_ingest(d); con <- res$con
   on.exit(DBI::dbDisconnect(con, shutdown = TRUE))
   f <- okf_findings(con)
-  expect_true("missing_type" %in% f$rule)
+  # OKF v0.3, SPEC 3.2: skipped and reported, never an error.
+  expect_true("not_a_concept" %in% f$rule)
+  expect_false("missing_type" %in% f$rule)
+  expect_true(res$summary$conformant)
+  expect_equal(res$summary$n_concepts, 1L)
+  expect_equal(res$summary$not_concepts, 1L)
+  expect_identical(okf_read(d)$not_concepts, "sub/b.md")
   rep <- okf_doctor(con)
   expect_true(rep$score >= 0 && rep$score <= 100)
-  expect_gt(rep$n_error, 0L)
+  expect_equal(rep$n_error, 0L)
+  # untyped = "keep" is the extension that reads it as a concept anyway.
+  rk <- okf_ingest(d, untyped = "keep")
+  on.exit(DBI::dbDisconnect(rk$con, shutdown = TRUE), add = TRUE)
+  expect_equal(rk$summary$n_concepts, 2L)
+  expect_true("untyped_concept" %in% okf_findings(rk$con)$rule)
+})
+
+test_that("a duplicate key and reserved-file frontmatter are conformance errors", {
+  d <- make_bundle()
+  writeLines(c("---", "type: Note", "title: X", "title: Y", "---", "# X"), file.path(d, "dup.md"))
+  writeLines(c("---", "title: sub index", "---", "# Sub"), file.path(d, "sub", "index.md"))
+  writeLines(c("---", "title: log", "---", "# Log", "## not a date"), file.path(d, "log.md"))
+  v <- okf_validate(okf_read(d))
+  err <- sort(paste(v$path, v$rule)[v$severity == "error"])
+  expect_identical(err, sort(c("dup.md duplicate_key", "log.md log_frontmatter",
+                               "log.md log_heading_not_date", "sub/index.md index_frontmatter")))
+})
+
+test_that("trust counts only verification events at or after generated.at", {
+  d <- make_bundle()
+  writeLines(c("---", "type: Note", "title: T", "description: t",
+               "generated: { by: agent/x, at: \"2026-06-20T00:00:00Z\" }",
+               "verified:", "  - { by: \"human:ann\", at: \"2026-06-01T00:00:00Z\" }",
+               "  - { by: \"process:nightly\", at: \"2026-06-25T00:00:00Z\" }",
+               "status: archived", "---", "# T"), file.path(d, "t.md"))
+  tr <- okf_trust(okf_read(d)); r <- tr[tr$path == "t.md", ]
+  expect_identical(r$trust_tier, "machine-confirmed")
+  expect_equal(r$n_verified, 2L); expect_equal(r$n_current, 1L)
+  expect_false(r$is_current)                 # a status outside the vocabulary
+  expect_identical(r$status_raw, "archived")
+})
+
+test_that("the root fallback for a bare path field follows the declared version", {
+  mk <- function(ver) {
+    d <- tempfile("okfv_"); dir.create(file.path(d, "c"), recursive = TRUE)
+    writeLines(c(if (!is.null(ver)) c("---", sprintf("okf_version: \"%s\"", ver), "---"),
+                 "# Home", "- [C](c/x.md)"), file.path(d, "index.md"))
+    writeLines("SELECT 1", file.path(d, "q.sql"))
+    writeLines(c("---", "type: Attested Computation", "title: X", "description: x",
+                 "runtime: sql", "computation: q.sql", "---", "# X"), file.path(d, "c", "x.md"))
+    okf_validate(okf_read(d))$rule
+  }
+  expect_true("path_root_relative" %in% mk(NULL))
+  expect_true("path_root_relative" %in% mk("0.2"))
+  expect_true("broken_reference" %in% mk("0.3"))
+  expect_false("path_root_relative" %in% mk("0.3"))
 })
 
 test_that("html render produces files when commonmark is available", {

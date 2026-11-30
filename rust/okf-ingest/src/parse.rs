@@ -8,18 +8,66 @@
 //!   timestamp tag, so `timestamp: 2026-06-22T00:00:00Z` stays a verbatim
 //!   string with no custom-loader work (the Python binding strips the resolver
 //!   explicitly; see `_OKFLoader`).
+//! - A mapping that repeats a key, at any nesting level, is refused as
+//!   `duplicate_key` (SPEC 4). See `load_frontmatter` for how that is told
+//!   apart from a syntax error.
 
 use sha1::{Digest, Sha1};
+use yaml_rust2::parser::{EventReceiver, Parser};
 use yaml_rust2::yaml::Hash;
-use yaml_rust2::{Yaml, YamlLoader};
+use yaml_rust2::{Event, Yaml, YamlLoader};
 
 /// Result of parsing one document's text.
 #[derive(Debug)]
 pub struct Parsed {
+    /// The frontmatter mapping. An empty block (the opening `---` directly
+    /// followed by the closing one) is an empty mapping, not an error.
     pub meta: Option<Hash>,
     pub body: String,
-    /// `no_frontmatter` | `unclosed_frontmatter` | `yaml_parse_error`.
+    /// `no_frontmatter` | `unclosed_frontmatter` | `yaml_parse_error` |
+    /// `duplicate_key`.
     pub err: Option<&'static str>,
+}
+
+/// An event receiver that keeps nothing: running the parser into it answers
+/// one question, whether the text is well-formed YAML.
+struct Discard;
+
+impl EventReceiver for Discard {
+    fn on_event(&mut self, _ev: Event) {}
+}
+
+fn yaml_syntax_ok(fm: &str) -> bool {
+    Parser::new_from_str(fm).load(&mut Discard, true).is_ok()
+}
+
+/// Load a frontmatter block as a mapping.
+///
+/// Duplicate keys (SPEC 4: "Producers MUST NOT write duplicate keys"). The
+/// yaml-rust2 loader already refuses a mapping that repeats a key, at every
+/// nesting level and per mapping (the same key in two different mappings is
+/// fine), but it reports that through the same `ScanError` type as a syntax
+/// error, with only the message text to tell them apart. Rather than match on
+/// the message, a block that fails to load is parsed a second time into a
+/// receiver that builds nothing: a syntax error fails there too, so a block
+/// that scans cleanly and still does not load was refused by the loader
+/// itself, and a repeated key is the only thing the loader refuses. A block
+/// with both a repeated key and a syntax error is a `yaml_parse_error`, as in
+/// the Python reference, which composes the whole document before it
+/// constructs any mapping.
+fn load_frontmatter(fm: &str) -> Result<Hash, &'static str> {
+    match YamlLoader::load_from_str(fm) {
+        Ok(docs) => match docs.into_iter().next() {
+            // No document at all (an empty block, or comments only) and an
+            // explicit null both read as None in the reference: an empty
+            // mapping, so no `type`, so not a concept, and no error.
+            None | Some(Yaml::Null) => Ok(Hash::new()),
+            Some(Yaml::Hash(h)) => Ok(h),
+            Some(_) => Err("yaml_parse_error"),
+        },
+        Err(_) if yaml_syntax_ok(fm) => Err("duplicate_key"),
+        Err(_) => Err("yaml_parse_error"),
+    }
 }
 
 fn is_fence(line: &str) -> bool {
@@ -32,6 +80,9 @@ fn is_fence(line: &str) -> bool {
 pub fn parse_text(text: &str) -> Parsed {
     // str::lines() == Python splitlines() for \n and \r\n (strips trailing
     // newline; no phantom empty final line).
+    // A UTF-8 byte order mark is not content. Left in, it hides the opening
+    // `---`, so a file with real frontmatter reads as having none.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let raw: Vec<&str> = text.lines().collect();
     let txt = raw.join("\n");
     let mut i = 0;
@@ -62,20 +113,16 @@ pub fn parse_text(text: &str) -> Parsed {
     } else {
         String::new()
     };
-    let meta = match YamlLoader::load_from_str(&fm) {
-        Ok(docs) => docs.into_iter().next(),
-        Err(_) => None,
-    };
-    match meta {
-        Some(Yaml::Hash(h)) => Parsed {
+    match load_frontmatter(&fm) {
+        Ok(h) => Parsed {
             meta: Some(h),
             body,
             err: None,
         },
-        _ => Parsed {
+        Err(e) => Parsed {
             meta: None,
             body,
-            err: Some("yaml_parse_error"),
+            err: Some(e),
         },
     }
 }
@@ -167,6 +214,65 @@ mod tests {
             parse_text("---\n- a\n- b\n---\nx").err,
             Some("yaml_parse_error")
         );
+    }
+
+    #[test]
+    fn bom_is_not_content() {
+        let p = parse_text("\u{feff}---\ntype: Note\n---\nbody");
+        assert_eq!(p.err, None);
+        assert_eq!(p.body, "body");
+        assert!(meta_get(&p.meta.unwrap(), "type").is_some());
+        // Only a leading BOM goes, and only one.
+        assert_eq!(parse_text("\u{feff}plain").body, "plain");
+        assert_eq!(parse_text("\u{feff}\u{feff}plain").body, "\u{feff}plain");
+    }
+
+    #[test]
+    fn empty_frontmatter_is_an_empty_mapping() {
+        for text in [
+            "---\n---\nbody",
+            "---\n\n---\nbody",
+            "---\n# only a comment\n---\nbody",
+            "---\n~\n---\nbody",
+            "---\nnull\n---\nbody",
+        ] {
+            let p = parse_text(text);
+            assert_eq!(p.err, None, "{text:?}");
+            assert_eq!(p.meta.map(|m| m.len()), Some(0), "{text:?}");
+            assert_eq!(p.body, "body");
+        }
+        // A scalar that is not null is still not a mapping.
+        assert_eq!(
+            parse_text("---\njust text\n---\nx").err,
+            Some("yaml_parse_error")
+        );
+    }
+
+    #[test]
+    fn duplicate_keys_at_any_level() {
+        let err = |fm: &str| parse_text(&format!("---\n{fm}\n---\nx")).err;
+        // top level
+        assert_eq!(err("type: A\ntitle: x\ntitle: y"), Some("duplicate_key"));
+        // inside a nested block mapping
+        assert_eq!(err("type: A\ng:\n  by: x\n  by: y"), Some("duplicate_key"));
+        // inside a flow mapping, and inside a mapping held by a sequence
+        assert_eq!(err("type: A\ng: { by: x, by: y }"), Some("duplicate_key"));
+        assert_eq!(
+            err("type: A\ns:\n  - a: 1\n    a: 2"),
+            Some("duplicate_key")
+        );
+        // a quoted and a plain spelling of one key are the same key
+        assert_eq!(err("title: x\n\"title\": y"), Some("duplicate_key"));
+        // The same key in two DIFFERENT mappings is not a duplicate.
+        assert_eq!(err("type: A\na:\n  by: x\nb:\n  by: y"), None);
+        assert_eq!(err("type: A\ns:\n  - by: x\n  - by: y"), None);
+        assert_eq!(err("type: A\ntitle: x\ng:\n  type: B\n  title: y"), None);
+        // A repeated VALUE is not a repeated key.
+        assert_eq!(err("a: same\nb: same"), None);
+        // A syntax error wins over a repeated key (the reference composes the
+        // whole document before it constructs any mapping).
+        assert_eq!(err("a: 1\na: ["), Some("yaml_parse_error"));
+        assert_eq!(err("a: ["), Some("yaml_parse_error"));
     }
 
     #[test]

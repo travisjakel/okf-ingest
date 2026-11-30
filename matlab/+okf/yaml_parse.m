@@ -2,7 +2,7 @@ function m = yaml_parse(txt)
 %YAML_PARSE Minimal YAML-subset parser for OKF frontmatter.
 %   M = OKF.YAML_PARSE(TXT) parses the frontmatter subset OKF uses into a
 %   containers.Map (char keys; values are char, cell array, containers.Map,
-%   or []).
+%   or []). Empty or comment-only text is an EMPTY map, not an error.
 %
 %   Supported (everything kept VERBATIM as text -- no date/number/bool
 %   coercion, the cross-binding parity rule):
@@ -20,11 +20,21 @@ function m = yaml_parse(txt)
 %     # full-line comments; " #" starts a trailing comment after an
 %     unquoted scalar
 %   Out-of-subset constructs (nesting deeper than one level, multi-line
-%   scalars, anchors) raise an error -- the caller records the
-%   spec-sanctioned yaml_parse_error finding.
+%   scalars, anchors, a top-level sequence) raise an error with identifier
+%   'okf:yaml' -- the caller records the yaml_parse_error.
+%
+%   A mapping that repeats a key raises 'okf:yaml_duplicate_key' (SPEC 4:
+%   keys are unique). It is checked in every mapping the subset can hold: the
+%   top level, a one-level block map, a flow map and a block-sequence map
+%   item. The same key in two DIFFERENT mappings is not a repeat. The error is
+%   raised only after the whole text has parsed, so text that is also out of
+%   the subset reports 'okf:yaml', the way a YAML loader finds a syntax error
+%   before it constructs any mapping.
 
 lines = okf.internal.split_lines(txt);
 m = containers.Map('KeyType', 'char', 'ValueType', 'any');
+% Handle object shared with the sub-parsers: the first repeated key lands here.
+dup = containers.Map('KeyType', 'char', 'ValueType', 'any');
 n = numel(lines);
 i = 1;
 while i <= n
@@ -45,39 +55,54 @@ while i <= n
     rest = strtrim(tok{2});
     if isempty(rest) || rest(1) == '#'
         % null value -- unless a block sequence or one-level block map follows
-        [items, i2] = block_seq(lines, i + 1);
+        [items, i2] = block_seq(lines, i + 1, dup);
         if ~isempty(items)
-            m(key) = items;
+            put(m, key, items, dup);
             i = i2;
             continue;
         end
-        [bm, i3] = block_map(lines, i + 1);
+        [bm, i3] = block_map(lines, i + 1, dup);
         if ~isempty(bm)
-            m(key) = bm;
+            put(m, key, bm, dup);
             i = i3;
             continue;
         end
-        m(key) = [];
+        put(m, key, [], dup);
         i = i + 1;
         continue;
     end
-    m(key) = parse_value(rest, line);
+    put(m, key, parse_value(rest, line, dup), dup);
     i = i + 1;
+end
+if isKey(dup, 'key')
+    error('okf:yaml_duplicate_key', 'duplicate key: %s', dup('key'));
 end
 end
 
-function v = parse_value(rest, line)
+function put(m, key, value, dup)
+%PUT Set M(KEY) unless KEY is already there; a repeat is recorded in DUP.
+%   Both are containers.Map HANDLES, so the caller sees the change.
+if isKey(m, key)
+    if ~isKey(dup, 'key')
+        dup('key') = key; %#ok<NASGU>
+    end
+else
+    m(key) = value; %#ok<NASGU>
+end
+end
+
+function v = parse_value(rest, line, dup)
 %PARSE_VALUE Inline value: flow seq, flow map, or verbatim scalar.
 if rest(1) == '['
     v = flow_seq(rest, line);
 elseif rest(1) == '{'
-    v = flow_map(rest, line);
+    v = flow_map(rest, line, dup);
 else
     v = scalar_value(rest);
 end
 end
 
-function [items, next_i] = block_seq(lines, i)
+function [items, next_i] = block_seq(lines, i, dup)
 %BLOCK_SEQ '- item' lines; items are scalars or one-level maps
 %   ('- k: v' followed by deeper-indented 'k2: v2' continuation lines).
 items = {};
@@ -99,7 +124,7 @@ while next_i <= numel(lines)
     % This is the shape OKF SPEC 10.2 uses for `parameters:` and the one
     % upstream's own acme_retail bundle writes, so it is not an edge case.
     if ~isempty(item_text) && item_text(1) == '{'
-        items{end + 1} = flow_map(item_text, line); %#ok<AGROW>
+        items{end + 1} = flow_map(item_text, line, dup); %#ok<AGROW>
         next_i = next_i + 1;
         continue;
     end
@@ -113,8 +138,8 @@ while next_i <= numel(lines)
     % map item: first entry from the dash line, then continuation lines
     % indented deeper than the dash
     im = containers.Map('KeyType', 'char', 'ValueType', 'any');
-    [k1, v1] = split_entry(item_text, line);
-    im(k1) = v1;
+    [k1, v1] = split_entry(item_text, line, dup);
+    put(im, k1, v1, dup);
     next_i = next_i + 1;
     while next_i <= numel(lines)
         cline = lines{next_i};
@@ -127,15 +152,15 @@ while next_i <= numel(lines)
         if numel(cind) <= dash_indent || ~isempty(regexp(cs, '^-', 'once'))
             break;
         end
-        [ck, cv] = split_entry(cs, cline);
-        im(ck) = cv;
+        [ck, cv] = split_entry(cs, cline, dup);
+        put(im, ck, cv, dup);
         next_i = next_i + 1;
     end
     items{end + 1} = im; %#ok<AGROW>
 end
 end
 
-function [bm, next_i] = block_map(lines, i)
+function [bm, next_i] = block_map(lines, i, dup)
 %BLOCK_MAP One-level indented 'k: v' lines under a null-valued key.
 bm = [];
 next_i = i;
@@ -159,7 +184,7 @@ while next_i <= numel(lines)
     if isempty(rest)
         error('okf:yaml', 'nested block value deeper than one level (out of subset): %s', line);
     end
-    entries(tok{1}) = parse_value(rest, line);
+    put(entries, tok{1}, parse_value(rest, line, dup), dup);
     next_i = next_i + 1;
 end
 if entries.Count > 0
@@ -169,7 +194,7 @@ else
 end
 end
 
-function [k, v] = split_entry(s, line)
+function [k, v] = split_entry(s, line, dup)
 %SPLIT_ENTRY 'k: v' (or 'k:') text -> key + parsed inline value.
 tok = regexp(s, '^([A-Za-z0-9_][A-Za-z0-9_.-]*):\s*(.*)$', 'tokens', 'once');
 if isempty(tok)
@@ -180,7 +205,7 @@ rest = strtrim(tok{2});
 if isempty(rest)
     error('okf:yaml', 'nested block value deeper than one level (out of subset): %s', line);
 end
-v = parse_value(rest, line);
+v = parse_value(rest, line, dup);
 end
 
 function items = flow_seq(rest, line)
@@ -199,7 +224,7 @@ for k = 1:numel(parts)
 end
 end
 
-function fm = flow_map(rest, line)
+function fm = flow_map(rest, line, dup)
 %FLOW_MAP '{ k: v, k2: v2 }' -> containers.Map (values: scalars/flow seqs).
 close_br = find(rest == '}', 1, 'last');
 if isempty(close_br)
@@ -222,11 +247,11 @@ for k = 1:numel(parts)
         error('okf:yaml', 'flow map nested deeper than one level (out of subset): %s', line);
     end
     if isempty(rest_v)
-        fm(tok{1}) = [];
+        put(fm, tok{1}, [], dup);
     elseif rest_v(1) == '['
-        fm(tok{1}) = flow_seq(rest_v, line);
+        put(fm, tok{1}, flow_seq(rest_v, line), dup);
     else
-        fm(tok{1}) = scalar_value(rest_v);
+        put(fm, tok{1}, scalar_value(rest_v), dup);
     end
 end
 end

@@ -60,6 +60,8 @@ def main(argv=None):
     c.add_argument("--no-index", action="store_true")
     c.add_argument("--rank", default="bfs", choices=["bfs", "ppr"])
     c.add_argument("--query", default=None)
+    c.add_argument("--current-only", action="store_true", dest="current_only",
+                   help="leave out deprecated and unknown-status concepts; follow superseded_by")
     c.add_argument("--subdir"); c.add_argument("--branch")
 
     h = sub.add_parser("html"); h.add_argument("source")
@@ -103,19 +105,27 @@ def main(argv=None):
     r.add_argument("-k", type=int, default=5); r.add_argument("--model", default="nomic-embed-text")
     r.add_argument("--json", action="store_true")
 
+    for _name in ("validate", "ingest", "context", "html", "graph", "export", "impact",
+                  "doctor", "diff", "trust", "computations", "rank"):
+        sub.choices[_name].add_argument(
+            "--untyped", choices=["skip", "keep"], default="skip",
+            help='what to do with a .md that has no frontmatter or no type: "skip" '
+                 '(OKF, SPEC 3.2: not a concept) or "keep" (read it as a concept anyway; '
+                 'an okf-ingest extension for a notes vault)')
     a = p.parse_args(argv)
     if not a.cmd:
         p.print_help(); return 2
 
     if a.cmd == "validate":
-        b = okf.read_bundle(a.bundle)
+        b = okf.read_bundle(a.bundle, untyped=a.untyped)
         val = okf.validate(b)
         nerr = sum(1 for f in val if f["severity"] == "error")
         nwarn = sum(1 for f in val if f["severity"] == "warn")
         conf = nerr == 0
         if a.json:
             print(json.dumps({"bundle": a.bundle, "conformant": conf, "errors": nerr,
-                              "warnings": nwarn, "ignored": b.ignored,
+                              "warnings": nwarn, "okf_version": b.okf_version,
+                              "ignored": b.ignored, "not_concepts": b.not_concepts,
                               "findings": val}, indent=2))
         else:
             print(f"bundle: {a.bundle}\nconformant: {conf}  (errors: {nerr}, warnings: {nwarn})")
@@ -127,6 +137,12 @@ def main(argv=None):
                 print(f"ignored: {len(b.ignored)} file(s) via .okfignore "
                       f"({', '.join(b.ignored[:3])}"
                       f"{', …' if len(b.ignored) > 3 else ''})")
+            # The same goes for a file that is not a concept (SPEC 3.2): it is
+            # skipped, so say how many were.
+            if b.not_concepts:
+                print(f"not concepts: {len(b.not_concepts)} file(s) with no frontmatter or "
+                      f"no type ({', '.join(b.not_concepts[:3])}"
+                      f"{', …' if len(b.not_concepts) > 3 else ''})")
             for f in val:
                 print(f"  [{f['severity']:<5}] {f['rule']:<22} {f['path']} — {f['message']}")
         return 1 if (not conf or (a.strict and nwarn > 0)) else 0
@@ -134,12 +150,13 @@ def main(argv=None):
     def _open(source, subdir, branch):
         if source.endswith(".duckdb") and os.path.isfile(source):
             return duckdb.connect(source, read_only=True)
-        con, _ = okf.ingest(source, subdir=subdir, branch=branch)
+        con, _ = okf.ingest(source, subdir=subdir, branch=branch, untyped=a.untyped)
         return con
 
     if a.cmd == "ingest":
         con, s = okf.ingest(a.bundle, db_path=a.db, bundle_id=a.id,
-                            subdir=a.subdir, branch=a.branch, incremental=a.incremental)
+                            subdir=a.subdir, branch=a.branch, incremental=a.incremental,
+                            untyped=a.untyped)
         con.close()
         if a.json:
             print(json.dumps({"bundle": a.bundle, "db": a.db, **s}, indent=2))
@@ -177,11 +194,12 @@ def main(argv=None):
         if a.source.endswith(".duckdb") and os.path.isfile(a.source):
             con = duckdb.connect(a.source, read_only=True); close = con.close
         else:
-            con, _ = okf.ingest(a.source, subdir=a.subdir, branch=a.branch); close = con.close
+            con, _ = okf.ingest(a.source, subdir=a.subdir, branch=a.branch,
+                                untyped=a.untyped); close = con.close
         try:
             ctx = okf.context(con, start=a.start, depth=a.depth,
                               max_tokens=a.max_tokens, include_index=not a.no_index,
-                              rank=a.rank, query=a.query)
+                              rank=a.rank, query=a.query, current_only=a.current_only)
         finally:
             close()
         sys.stdout.write(ctx["text"])
@@ -194,7 +212,7 @@ def main(argv=None):
         if a.source.endswith(".duckdb") and os.path.isfile(a.source):
             con = duckdb.connect(a.source, read_only=True)
         else:
-            con, _ = okf.ingest(a.source, subdir=a.subdir, branch=a.branch)
+            con, _ = okf.ingest(a.source, subdir=a.subdir, branch=a.branch, untyped=a.untyped)
         single = a.single is not None
         out = a.single if single else a.out
         if not out:
@@ -272,7 +290,7 @@ def main(argv=None):
     if a.cmd in ("trust", "computations"):
         d, kind, cleanup = okf.fetch(a.source)
         try:
-            b = okf.read_bundle(d, source_kind=kind)
+            b = okf.read_bundle(d, source_kind=kind, untyped=a.untyped)
             rows = (okf_trust(b, now=a.now) if a.cmd == "trust"
                     else okf_computations(b, now=a.now))
         finally:
@@ -282,12 +300,14 @@ def main(argv=None):
         elif a.cmd == "trust":
             for r in rows:
                 stale = "STALE " if r["is_stale"] else ""
-                print(f'{r["path"]:<46} {(r["status"] or "-"):<11} '
-                      f'{r["trust_tier"]:<16} {stale}{r["verified_at"] or "-"}')
+                cur = "" if r["is_current"] else "NOT-CURRENT "
+                print(f'{r["path"]:<46} {(r["status"] or r["status_raw"] or "-"):<11} '
+                      f'{r["trust_tier"]:<16} {cur}{stale}{r["verified_at"] or "-"}')
         else:
             for r in rows:
                 print(f'{r["path"]:<40} runtime={(r["runtime"] or "-"):<10} '
                       f'form={r["form"]:<7} params={r["n_parameters"]} '
+                      f'attestable={"yes" if r["attestable"] else "no":<3} '
                       f'executor={r["executor"] or "-"} attester={r["attester"] or "-"}')
         return 0
 
@@ -307,7 +327,7 @@ def main(argv=None):
 
     if a.cmd == "diff":
         from okf.diff import diff as okf_diff
-        d = okf_diff(a.a, a.b)
+        d = okf_diff(a.a, a.b, untyped=a.untyped)
         if a.json:
             print(json.dumps(d, indent=2))
         else:

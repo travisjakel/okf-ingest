@@ -11,22 +11,24 @@ okf_links(rd)
 }
 \value{
 A data.frame with `src_path`, `dst_raw`, `dst_path`, `resolved`,
-  `kind` (`body`/`wikilink`/`resource`/`source`/`computation`/`executor`/
-  `attester`) and `target`.
+  `kind` (`body`/`wikilink`/`resource`/`computation`/`executor`/`attester`/
+  `source`/`superseded_by`) and `target`.
 }
 \description{
-Three edge sources, in this order: markdown `](path)` links (resolved by
-path), `[[wikilink]]` references (resolved by name: id / alias / title /
-stem), and the path-valued frontmatter fields of SPEC 6.2 -- `resource`,
-`sources[].resource`, `computation`, `executor.resource` and
-`attester.resource`. That last group carries the derivation and execution
-edges, which appear nowhere in the body: on upstream's `acme_retail` they
-are 12 edges against 30 body edges, and without them "what depends on this
-policy" is answerable only from the directory index.
+Three edge sources, in this order: markdown links, inline and
+reference-style (resolved by path), `[[wikilink]]` references (resolved by
+name: id / alias / title / stem), and the path fields of SPEC 6.2 --
+`resource`, `computation`, `executor.resource`, `attester.resource`,
+`sources[].resource` and `superseded_by`. That last group carries the
+derivation, execution and replacement edges, which appear nowhere in the
+body. Wikilinks are an okf extension -- SPEC 6.1 says they "are not links in
+OKF" -- and carry `kind = "wikilink"` so a consumer can leave them out.
 }
 \details{
-`target` says what the reference points at: `"concept"` (a markdown concept,
-the only case that forms a graph edge), `"file"` (a real non-concept file in
-the bundle, such as an attester `.py` -- present, so not broken), `"scope"`
-(a SPEC 5.1 scope descriptor, not a path at all), or `"missing"`.
+`target` says what the reference points at: `"concept"` (the only case that
+forms a graph edge), `"file"` (a real non-concept file in the bundle, such
+as an attester `.py` -- present, so not broken), `"dir"` (a directory of the
+bundle, which an index entry links to on purpose), `"scope"` (a SPEC 5.1
+scope descriptor, not a path at all), or `"missing"`. A bare `#fragment` and
+a target that leaves the bundle root produce no row.
 }

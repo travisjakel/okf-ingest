@@ -1,8 +1,9 @@
 function out = fm_paths(fm)
-%FM_PATHS Path-valued frontmatter fields (SPEC 6.2), in a fixed order.
+%FM_PATHS Path fields of the frontmatter (SPEC 6.2), in a fixed order.
 %   resource, computation, executor.resource, attester.resource,
-%   sources[].resource. Returns a cell array of {kind, raw} pairs; the fixed
-%   order is what keeps the edge list deterministic across bindings.
+%   sources[].resource, then superseded_by (v0.3, SPEC 5.4). Returns a cell
+%   array of {kind, raw} pairs; the fixed order is what keeps the edge list
+%   deterministic across bindings.
 out = {};
 if ~isa(fm, 'containers.Map')
     return;
@@ -28,6 +29,7 @@ if isKey(fm, 'sources')
         end
     end
 end
+out = push(out, fm, 'superseded_by', 'superseded_by');
 end
 
 function out = push(out, m, key, kind)

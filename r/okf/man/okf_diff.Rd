@@ -4,7 +4,13 @@
 \alias{okf_diff}
 \title{Concept-level diff between two states of an OKF knowledge base.}
 \usage{
-okf_diff(a, b, bundle_id_a = NULL, bundle_id_b = NULL)
+okf_diff(
+  a,
+  b,
+  bundle_id_a = NULL,
+  bundle_id_b = NULL,
+  untyped = c("skip", "keep")
+)
 }
 \arguments{
 \item{a}{The "before" side.}
@@ -13,6 +19,10 @@ okf_diff(a, b, bundle_id_a = NULL, bundle_id_b = NULL)
 
 \item{bundle_id_a, bundle_id_b}{Optional bundle id when a side is a catalog
 holding more than one bundle.}
+
+\item{untyped}{Passed to [okf_read()] for a side given as a directory:
+`"skip"` (OKF, the default) or `"keep"` (read a file with no `type` as a
+concept anyway, which is what a directory of plain notes needs).}
 }
 \value{
 A list with `identical` (logical), `added`/`removed`/`changed`

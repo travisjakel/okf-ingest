@@ -1,14 +1,51 @@
 {
+  "_note": "The conformance failures of OKF v0.3 (SPEC 11.1): a frontmatter block that is not a YAML mapping with unique keys, and a reserved file that breaks section 8 or 9. Before 0.14.0 this fixture locked `missing_type` and `no frontmatter` as errors; under SPEC 3.2 those two files are simply not concepts, and they are kept here to prove it: with empty_frontmatter.md beside them, three `not_a_concept` warnings and no error. The spec repository's validate.py (commit 527e81a) reports the same seven errors plus one of its own: it counts the `## ` line inside the fenced block of log.md (their issue #27).",
   "bundle": {
-    "n_concepts": 2,
+    "n_concepts": 4,
     "n_conformant": 0,
-    "conformant": false
+    "conformant": false,
+    "not_concepts": 3
   },
+  "_bundle_note": "The four concept candidates are the files whose frontmatter is present and does not parse: they stay in so the error has a path, and none is conformant.",
+  "not_concepts": [
+    "empty_frontmatter.md",
+    "missing_type.md",
+    "no_frontmatter.md"
+  ],
   "validation": {
-    "errors": 2,
+    "errors": 7,
     "error_rules": [
-      { "path": "missing_type.md",   "rule": "missing_type" },
-      { "path": "no_frontmatter.md", "rule": "frontmatter_unparseable" }
-    ]
+      {
+        "path": "dup_key.md",
+        "rule": "duplicate_key"
+      },
+      {
+        "path": "dup_nested.md",
+        "rule": "duplicate_key"
+      },
+      {
+        "path": "log.md",
+        "rule": "log_frontmatter"
+      },
+      {
+        "path": "log.md",
+        "rule": "log_heading_not_date"
+      },
+      {
+        "path": "not_mapping.md",
+        "rule": "frontmatter_unparseable"
+      },
+      {
+        "path": "sub/index.md",
+        "rule": "index_frontmatter"
+      },
+      {
+        "path": "unclosed.md",
+        "rule": "frontmatter_unparseable"
+      }
+    ],
+    "warn_rule_counts": {
+      "not_a_concept": 3
+    }
   }
 }

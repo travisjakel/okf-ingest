@@ -11,10 +11,10 @@ executor:
   receipt: [run_id, executed_code, result]
 attester:
   resource: ../attesters/equality.md
-generated: { by: hand, at: 2026-09-17T00:00:00Z }
-verified: { by: human:travisjakel, at: 2026-09-17T00:00:00Z }
+generated: { by: "team:okf-ingest", at: "2026-11-30T00:00:00Z" }
+verified: { by: "human:travisjakel", at: "2026-09-17T00:00:00Z" }
 status: stable
-stale_after: 2027-09-17T00:00:00Z
+stale_after: "2027-09-17T00:00:00Z"
 sources:
   - id: corpus
     resource: ../references/conformance-corpus.md
@@ -26,7 +26,7 @@ sources:
 
 # Notes
 
-[The five bindings](../bindings.md) says the corpus is "nine bundles and ten
+[The five bindings](../bindings.md) says the corpus is "twelve bundles and fourteen
 expected-output fixtures".[^bindings-page] That is a fact about a directory, and
 a fact about a directory goes stale the first time somebody adds a fixture and
 does not re-read the prose.

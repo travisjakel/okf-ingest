@@ -34,9 +34,17 @@ for i = 1:numel(lk)
     end
 end
 
+% n_files counts the concept entries, reserved files included: a .md file
+% that is not a concept (SPEC 3.2) is in not_concepts instead. conformant
+% means no error of any kind, a reserved-file error included.
+n_not = 0;
+if isfield(b, 'not_concepts')
+    n_not = numel(b.not_concepts);
+end
 summary = struct('n_files', numel(b.concepts), 'n_concepts', n_non_reserved, ...
                  'n_conformant', n_conf, 'conformant', isempty(err_paths), ...
                  'errors', n_err, 'warnings', n_warn, ...
-                 'links_total', numel(lk), 'links_broken', n_broken);
+                 'links_total', numel(lk), 'links_broken', n_broken, ...
+                 'not_concepts', n_not);
 ing = struct('bundle', b, 'links', lk, 'findings', findings, 'summary', summary);
 end

@@ -2,8 +2,7 @@
 type: Reference
 title: "The Python binding"
 description: "The full-surface Python package, mirroring the R binding function for function."
-timestamp: 2026-09-17T00:00:00Z
-generated: { by: hand, at: 2026-09-17T00:00:00Z }
+generated: { by: "team:okf-ingest", at: "2026-09-17T00:00:00Z" }
 status: stable
 resource: https://github.com/travisjakel/okf-ingest/tree/main/py/okf
 tags: [okf, reference]

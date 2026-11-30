@@ -2,8 +2,7 @@
 type: Concept
 title: The five bindings
 description: Five native, mirrored bindings held byte-identical by one conformance corpus — two carry the full surface, three carry the core.
-timestamp: 2026-09-17T00:00:00Z
-generated: { by: hand, at: 2026-09-17T00:00:00Z }
+generated: { by: "team:okf-ingest", at: "2026-11-30T00:00:00Z" }
 status: stable
 sources:
   - id: r-binding
@@ -28,7 +27,7 @@ They split into two tiers, and the split is deliberate rather than aspirational:
 
 **Full surface** — `r/okf`[^r-binding] and `py/okf`[^py-binding]. Read, validate, ingest, the concept
 [graph](links.md), [query](query.md), [context](context.md), [rank](rank.md),
-[diff](diff.md), [doctor](doctor.md), plus the v0.2 [trust families](trust.md)
+[diff](diff.md), [doctor](doctor.md), plus the [trust families](trust.md)
 and [Attested Computations](computations.md).
 
 **Core only** — `rust/okf-ingest`, `cpp/okf`, `matlab/+okf`. Parse, links,
@@ -46,7 +45,7 @@ because they were the only ones counting every non-error as a warning.
 
 ## What keeps them identical
 
-One [conformance corpus](conformance.md)[^conformance-corpus]: nine bundles and ten expected-output
+One [conformance corpus](conformance.md)[^conformance-corpus]: twelve bundles and fourteen expected-output
 fixtures, checked by `check_r.R`, `check_py.py`, `check_rust.sh`, `check_cpp.sh`
 and `check_matlab.sh`. The assertion is byte-identical output, so you can
 [ingest](sources.md) in one language and [query](query.md) in another.

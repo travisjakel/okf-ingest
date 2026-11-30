@@ -83,18 +83,27 @@ pub fn read_bundle(
     }
 
     let mut concepts: Vec<Concept> = Vec::with_capacity(files.len());
+    let mut not_concepts: Vec<String> = Vec::new();
     for f in &files {
         let rel = f
             .strip_prefix(&root_path)
             .map_err(|e| OkfError::msg(e.to_string()))?
             .to_string_lossy()
             .replace('\\', "/");
-        let text = fs::read_to_string(f)?;
+        // Lossy on purpose: one file that is not valid UTF-8 must not stop the
+        // read of a whole bundle. Its bad bytes become U+FFFD and it is read
+        // like any other.
+        let text = String::from_utf8_lossy(&fs::read(f)?).into_owned();
         let p = parse_text(&text);
         let basename = rel.rsplit('/').next().unwrap_or(&rel);
+        let reserved = RESERVED.contains(&basename);
         let (kind, title, description, resource, tags, timestamp, frontmatter) = match &p.meta {
             Some(h) => (
-                meta_get(h, "type").and_then(scalar_str),
+                // A list or mapping is not a type, and neither is a value that
+                // is empty once trimmed (SPEC 3.2: "a non-empty `type`").
+                meta_get(h, "type")
+                    .and_then(scalar_str)
+                    .filter(|t| !t.trim().is_empty()),
                 meta_get(h, "title").and_then(scalar_str),
                 meta_get(h, "description").and_then(scalar_str),
                 meta_get(h, "resource").and_then(scalar_str),
@@ -117,8 +126,17 @@ pub fn read_bundle(
             ),
             None => (None, None, None, None, None, None, None),
         };
+        // SPEC 3.2: a `.md` file with no frontmatter, or with no non-empty
+        // `type`, is not a concept. It is skipped (it stays in the file set, so
+        // a link to it still resolves) and it does not affect conformance. A
+        // block that is present but does not parse is a different thing: that
+        // is a conformance error (SPEC 11.1) and stays in, carrying its error.
+        if !reserved && kind.is_none() && matches!(p.err, None | Some("no_frontmatter")) {
+            not_concepts.push(rel);
+            continue;
+        }
         concepts.push(Concept {
-            reserved: RESERVED.contains(&basename),
+            reserved,
             path: rel,
             kind,
             title,
@@ -135,8 +153,18 @@ pub fn read_bundle(
         });
     }
     concepts.sort_by(|a, b| a.path.cmp(&b.path));
+    not_concepts.sort();
 
     let known: BTreeSet<String> = concepts.iter().map(|c| c.path.clone()).collect();
+    // Every ancestor directory of every file in the tree.
+    let mut dirs: BTreeSet<String> = BTreeSet::new();
+    for fp in &all_files {
+        let mut end = 0;
+        while let Some(i) = fp[end..].find('/') {
+            dirs.insert(fp[..end + i].to_string());
+            end += i + 1;
+        }
+    }
     let okf_version = concepts
         .iter()
         .find(|c| c.path == "index.md")
@@ -156,6 +184,8 @@ pub fn read_bundle(
         known,
         files: all_files,
         ignored,
+        not_concepts,
+        dirs,
     })
 }
 
@@ -168,5 +198,81 @@ fn json_scalar(v: &serde_json::Value) -> Option<String> {
         serde_json::Value::Number(n) => Some(n.to_string()),
         serde_json::Value::Bool(b) => Some(b.to_string()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn write(root: &Path, rel: &str, data: &[u8]) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, data).unwrap();
+    }
+
+    #[test]
+    fn concept_discovery_and_dirs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "index.md", b"# Index\n");
+        write(
+            root,
+            "a/b/typed.md",
+            b"---\ntype: Note\n---\nx [r](../../README.md)\n",
+        );
+        write(
+            root,
+            "notype.md",
+            b"---\ntitle: no type\n---\n[t](a/b/typed.md)\n",
+        );
+        write(root, "README.md", b"# plain\n");
+        write(root, "blank.md", b"---\ntype: \"  \"\n---\nx\n");
+        write(root, "list.md", b"---\ntype: [A, B]\n---\nx\n");
+        write(root, "empty.md", b"---\n---\nx\n");
+        write(root, "broken.md", b"---\ntype: Note\n");
+        write(root, "dup.md", b"---\ntype: A\ntype: B\n---\nx\n");
+        write(root, "a/data.sql", b"select 1\n");
+        let b = read_bundle(root, None, SourceKind::Dir).unwrap();
+        // Byte order: "README.md" sorts before every lowercase name.
+        assert_eq!(
+            b.not_concepts,
+            ["README.md", "blank.md", "empty.md", "list.md", "notype.md"]
+        );
+        // A block that is present and does not parse stays a concept
+        // candidate, so its error has a path.
+        let paths: Vec<&str> = b.concepts.iter().map(|c| c.path.as_str()).collect();
+        assert_eq!(paths, ["a/b/typed.md", "broken.md", "dup.md", "index.md"]);
+        let err = |p: &str| {
+            b.concepts
+                .iter()
+                .find(|c| c.path == p)
+                .and_then(|c| c.parse_error.clone())
+        };
+        assert_eq!(err("broken.md").as_deref(), Some("unclosed_frontmatter"));
+        assert_eq!(err("dup.md").as_deref(), Some("duplicate_key"));
+        // A file that is not a concept is still a file of the bundle.
+        assert!(b.files.contains("README.md") && b.files.contains("notype.md"));
+        assert!(!b.known.contains("notype.md"));
+        let dirs: Vec<&str> = b.dirs.iter().map(String::as_str).collect();
+        assert_eq!(dirs, ["a", "a/b"]);
+    }
+
+    #[test]
+    fn invalid_utf8_does_not_stop_the_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        write(root, "good.md", b"---\ntype: Note\n---\nfine\n");
+        write(
+            root,
+            "bad.md",
+            b"---\ntype: Note\ntitle: a \xff byte\n---\nbody \xc3\x28 end\n",
+        );
+        let b = read_bundle(root, None, SourceKind::Dir).unwrap();
+        assert_eq!(b.concepts.len(), 2);
+        let bad = b.concepts.iter().find(|c| c.path == "bad.md").unwrap();
+        assert_eq!(bad.parse_error, None);
+        assert_eq!(bad.title.as_deref(), Some("a \u{fffd} byte"));
+        assert_eq!(bad.body, "body \u{fffd}( end");
     }
 }

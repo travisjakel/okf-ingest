@@ -4,8 +4,11 @@ function check_matlab()
 %   under matlab -batch / octave --eval). Run from anywhere:
 %     matlab -batch "run('conformance/check_matlab.m')"   or
 %     octave --eval "run('conformance/check_matlab.m')"
-%   Note: jsondecode mangles JSON keys containing '.'/'|' into struct field
-%   names, so content_hashes and resolutions are read from the raw JSON text.
+%   Note: jsondecode mangles JSON keys containing '.', '|', '/', ' ' or '%'
+%   into struct field names, so every map keyed by such strings (content
+%   hashes, resolutions, link_rows_from, rule_counts, by_kind) is read from the
+%   raw JSON text: by regexp in the older sections, by json_map() below in the
+%   v0.3 ones.
 
 here = fileparts(mfilename('fullpath'));
 addpath(fullfile(here, '..', 'matlab'));
@@ -61,22 +64,26 @@ try
 catch
 end
 
-% --- negative ---
+% --- negative: the conformance failures of SPEC 11.1 ---
 ing2 = okf.ingest(fullfile(here, 'bundles', 'negative'));
-expn = jsondecode(fileread(fullfile(here, 'expected', 'negative.json')));
+rawn = fileread(fullfile(here, 'expected', 'negative.json'));
+expn = jsondecode(rawn);
 chk('negative.conformant', ing2.summary.conformant, expn.bundle.conformant);
 chk('negative.errors', ing2.summary.errors, expn.validation.errors);
+chk('negative.n_concepts', ing2.summary.n_concepts, expn.bundle.n_concepts);
+chk('negative.n_conformant', ing2.summary.n_conformant, expn.bundle.n_conformant);
+chk('negative.not_concepts', ing2.summary.not_concepts, expn.bundle.not_concepts);
+% One file can break two rules (log.md does), so compare path|rule pairs.
+want_er = cell(1, numel(expn.validation.error_rules));
 for i = 1:numel(expn.validation.error_rules)
-    er = expn.validation.error_rules(i);
-    got_rule = '';
-    for j = 1:numel(ing2.findings)
-        f = ing2.findings(j);
-        if strcmp(f.severity, 'error') && strcmp(f.path, er.path)
-            got_rule = f.rule;
-        end
-    end
-    chk(sprintf('negative.%s', er.path), got_rule, er.rule);
+    want_er{i} = sprintf('%s|%s', expn.validation.error_rules(i).path, ...
+                         expn.validation.error_rules(i).rule);
 end
+chk('negative.error_rules', pairs_of(ing2.findings, 'error'), sort(want_er));
+[wk, wv] = json_map(rawn, 'warn_rule_counts');
+chk('negative.warn_rule_counts', ...
+    count_by(field_where(ing2.findings, 'rule', 'severity', 'warn')), fmt_counts(wk, wv));
+chk('negative.not_concepts_list', ing2.bundle.not_concepts, cellstr(expn.not_concepts)');
 
 % --- wikilinks ---
 ingw = okf.ingest(fullfile(here, 'bundles', 'wikilinks'));
@@ -344,30 +351,20 @@ ingd = okf.ingest(da);
 d0 = okf.diff(ingd, da);
 chk('diff.drift_identical', d0.identical, true);
 
-% --- dogfood: the repo's own bundle must ingest clean ---
-dog = okf.ingest(fullfile(here, '..', 'docs', 'okf-bundle'));
-chk('dogfood.errors', dog.summary.errors, 0);
-chk('dogfood.conformant', dog.summary.conformant, true);
-chk('dogfood.nonempty', dog.summary.n_concepts > 0, true);
-
-if ~isempty(fails)
-    fprintf('FAIL\n');
-    for i = 1:numel(fails)
-        fprintf('  %s\n', fails{i});
-    end
-    error('okf:conformance', '%d conformance check(s) failed', numel(fails));
-end
 % --- okfignore: .okfignore excludes files from the CONCEPT set, not from the
 % tree. Every path in `ignored` carries no frontmatter at all, so errors == 0
 % is only reachable if each rule of the grammar actually matched. ------------
 ingi = okf.ingest(fullfile(here, 'bundles', 'okfignore'));
 expi = jsondecode(fileread(fullfile(here, 'expected', 'okfignore.json')));
-chk('ign.n_files', ingi.summary.n_files, expi.bundle.n_files);
-chk('ign.n_concepts', ingi.summary.n_concepts, expi.bundle.n_concepts);
-chk('ign.conformant', ingi.summary.conformant, expi.bundle.conformant);
-chk('ign.errors', ingi.summary.errors, expi.bundle.errors);
-chk('ign.links_total', ingi.summary.links_total, expi.bundle.links_total);
-chk('ign.links_broken', ingi.summary.links_broken, expi.bundle.links_broken);
+% Every key of `bundle`, not_concepts among them: each ignored file carries no
+% frontmatter, so one that a pattern failed to cover would be counted there.
+bki = fieldnames(expi.bundle);
+for i = 1:numel(bki)
+    if is_note(bki{i})
+        continue;
+    end
+    chk(sprintf('ign.%s', bki{i}), summary_get(ingi.summary, bki{i}), expi.bundle.(bki{i}));
+end
 chk('ign.ignored', ingi.bundle.ignored, cellstr(expi.ignored)');
 got_ic = {};
 got_ir = {};
@@ -398,6 +395,277 @@ for i = 1:numel(expi.info_rules)
 end
 chk('ign.info_rules', sort(got_ii), want_ii);
 
+% --- OKF v0.3: one fixture, one concept per rule that v0.3 changed ---------
+% The core only. The catalog, trust, computations, doctor and context are the
+% R and Python surface (the r_python_only block), and so is untyped = "keep".
+ingx = okf.ingest(fullfile(here, 'bundles', 'v03'));
+rawx = fileread(fullfile(here, 'expected', 'v03.json'));
+exv = jsondecode(rawx);
+chk('v03.okf_version', ingx.bundle.okf_version, exv.bundle.okf_version);
+bkx = fieldnames(exv.bundle);
+for i = 1:numel(bkx)
+    if is_note(bkx{i}) || strcmp(bkx{i}, 'okf_version')
+        continue;
+    end
+    chk(sprintf('v03.%s', bkx{i}), summary_get(ingx.summary, bkx{i}), exv.bundle.(bkx{i}));
+end
+chk('v03.root_fallback', ingx.bundle.root_fallback, exv.root_fallback);
+chk('v03.not_concepts', ingx.bundle.not_concepts, cellstr(exv.not_concepts)');
+got_xc = {};
+for i = 1:numel(ingx.bundle.concepts)
+    if ~ingx.bundle.concepts(i).reserved
+        got_xc{end + 1} = ingx.bundle.concepts(i).path; %#ok<AGROW>
+    end
+end
+chk('v03.concepts', sort(got_xc), cellstr(exv.concepts)');
+% Exact maps: every rule over ALL findings, every kind and target over ALL rows.
+got_rules = field_where(ingx.findings, 'rule', '', '');
+[rk, rv] = json_map(rawx, 'rule_counts');
+chk('v03.rule_counts', count_by(got_rules), fmt_counts(rk, rv));
+for i = 1:numel(exv.validation.forbidden_rules)
+    fr = exv.validation.forbidden_rules{i};
+    chk(sprintf('v03.no_%s', fr), any(strcmp(fr, got_rules)), false);
+end
+[kk, kv] = json_map(rawx, 'by_kind');
+chk('v03.by_kind', count_by(field_where(ingx.links, 'kind', '', '')), fmt_counts(kk, kv));
+[tk, tv] = json_map(rawx, 'by_target');
+chk('v03.by_target', count_by(field_where(ingx.links, 'target', '', '')), fmt_counts(tk, tv));
+% Resolutions: the row must exist AND carry the expected concept path (null
+% allowed: a directory, a file, a missing target).
+[sk, sv] = json_map(rawx, 'resolutions');
+for i = 1:numel(sk)
+    if is_note(sk{i})
+        continue;
+    end
+    bar = find(sk{i} == '|', 1);
+    src = sk{i}(1:bar - 1);
+    raw_ref = sk{i}(bar + 1:end);
+    has = false;
+    got = '';
+    for j = 1:numel(ingx.links)
+        l = ingx.links(j);
+        if strcmp(l.src_path, src) && strcmp(l.dst_raw, raw_ref)
+            has = true;
+            got = l.dst_path;
+        end
+    end
+    chk(sprintf('v03.has[%s]', sk{i}), has, true);
+    chk(sprintf('v03.%s', sk{i}), got, sv{i});
+end
+[fk, fv] = json_map(rawx, 'link_rows_from');
+got_src = field_where(ingx.links, 'src_path', '', '');
+for i = 1:numel(fk)
+    if is_note(fk{i})
+        continue;
+    end
+    chk(sprintf('v03.rows_from[%s]', fk{i}), sum(strcmp(fk{i}, got_src)), fv{i});
+end
+got_raw = field_where(ingx.links, 'dst_raw', '', '');
+for i = 1:numel(exv.must_not_extract)
+    bad = exv.must_not_extract{i};
+    chk(sprintf('v03.absent[%s]', bad), any(strcmp(bad, got_raw)), false);
+end
+% Lock the frontmatter shapes the fixture writes. The subset parser keeps
+% every scalar as raw text, so each value is compared as written.
+fmx = fm_of(ingx, 'trust/native_ts.md');
+if ~isa(fmx, 'containers.Map')
+    fails{end + 1} = 'v03.shape: trust/native_ts.md frontmatter did not parse';
+else
+    g = fmx('generated');
+    chk('v03.shape.flow_unquoted_ts_z', g('at'), '2026-06-20T00:00:00Z');
+    chk('v03.shape.flow_plain_with_slash', g('by'), 'agent/x');
+    v = fmx('verified');
+    chk('v03.shape.flow_unquoted_ts_offset', v('at'), '2026-06-25T00:00:00+00:00');
+    chk('v03.shape.flow_quoted_with_colon', v('by'), 'human:ann');
+    chk('v03.shape.date_only', fmx('stale_after'), '2026-07-01');
+end
+fmx = fm_of(ingx, 'trust/mixed.md');
+if ~isa(fmx, 'containers.Map')
+    fails{end + 1} = 'v03.shape: trust/mixed.md frontmatter did not parse';
+else
+    v = fmx('verified');
+    chk('v03.shape.seq_of_flow_maps', iscell(v) && numel(v) == 2, true);
+    v2 = v{2};
+    chk('v03.shape.seq_of_flow_maps_by', v2('by'), 'process:nightly');
+    chk('v03.shape.seq_of_flow_maps_at', v2('at'), '2026-06-25T00:00:00Z');
+end
+fmx = fm_of(ingx, 'computations/inline.md');
+if ~isa(fmx, 'containers.Map')
+    fails{end + 1} = 'v03.shape: computations/inline.md frontmatter did not parse';
+else
+    a = fmx('attester');
+    chk('v03.shape.flow_map_path_value', a('resource'), '/attesters/eq.py');
+    prm = fmx('parameters');
+    chk('v03.shape.parameters_is_cell', iscell(prm) && numel(prm) == 1, true);
+    p1 = prm{1};
+    chk('v03.shape.param_name', p1('name'), 'year');
+    chk('v03.shape.param_required_raw_text', p1('required'), 'true');
+end
+fmx = fm_of(ingx, 'shape/tags.md');
+if ~isa(fmx, 'containers.Map')
+    fails{end + 1} = 'v03.shape: shape/tags.md frontmatter did not parse';
+else
+    chk('v03.shape.plain_scalar_with_comma', fmx('tags'), 'alpha, beta');
+end
+fmx = fm_of(ingx, 'trust/malformed_stale.md');
+if ~isa(fmx, 'containers.Map')
+    fails{end + 1} = 'v03.shape: trust/malformed_stale.md frontmatter did not parse';
+else
+    chk('v03.shape.plain_multi_word', fmx('stale_after'), 'next quarter');
+end
+fmx = fm_of(ingx, 'index.md');
+if ~isa(fmx, 'containers.Map')
+    fails{end + 1} = 'v03.shape: index.md frontmatter did not parse';
+else
+    chk('v03.shape.quoted_version', fmx('okf_version'), '0.3');
+    chk('v03.shape.plain_with_dashes', fmx('license'), 'CC-BY-4.0');
+end
+
+% --- fallback gate: the root fallback follows the DECLARED version ----------
+% v02_attested declares none, so its six bare root-relative paths resolve and
+% are reported as path_root_relative. Declare 0.3 on a copy of the same files
+% and every one of them is a broken reference instead (SPEC 6.2, 12.1).
+tmpg = tempname();
+try
+    cpg = fullfile(tmpg, 'v02_attested');
+    mkdir(tmpg);
+    copy_tree(fullfile(here, 'bundles', 'v02_attested'), cpg);
+    ixg = fullfile(cpg, 'index.md');
+    fid = fopen(ixg, 'rb');
+    ixb = fread(fid, Inf, '*uint8')';
+    fclose(fid);
+    chk('fallback_gate.fixture_declares_no_version', ...
+        numel(ixb) >= 3 && all(ixb(1:3) == uint8('---')), false);
+    fid = fopen(ixg, 'wb');
+    fwrite(fid, [uint8(sprintf('---\nokf_version: "0.3"\n---\n\n')) ixb]);
+    fclose(fid);
+    ingg = okf.ingest(cpg);
+    rules_g = field_where(ingg.findings, 'rule', '', '');
+    chk('fallback_gate.root_fallback', ingg.bundle.root_fallback, false);
+    chk('fallback_gate.path_root_relative', sum(strcmp('path_root_relative', rules_g)), 0);
+    chk('fallback_gate.broken_reference', sum(strcmp('broken_reference', rules_g)), ...
+        expa.validation.rule_counts.broken_reference + ...
+        expa.validation.rule_counts.path_root_relative);
+catch err
+    fails{end + 1} = sprintf('fallback_gate: %s', err.message);
+end
+try
+    rmdir(tmpg, 's');
+catch
+end
+
+% --- text model: rules that depend on how a char array holds text ----------
+% A MATLAB char is a UTF-16 code unit and an Octave char is a UTF-8 byte.
+% Nothing below is covered by a fixture in a way that would tell the two
+% apart, so the results are compared as UTF-8 BYTES, which read the same in
+% both. Every expected value was produced by the Python binding.
+nl = sprintf('\n');
+% R16: bytes that are not UTF-8 become U+FFFD, one per maximal subpart.
+chk('text.lossy.bad_lead', okf.internal.utf8_lossy(uint8([65 255 66])), [65 239 191 189 66]);
+chk('text.lossy.truncated', okf.internal.utf8_lossy(uint8([226 130])), [239 191 189]);
+chk('text.lossy.bad_second', okf.internal.utf8_lossy(uint8([240 128])), ...
+    [239 191 189 239 191 189]);
+chk('text.lossy.surrogate', okf.internal.utf8_lossy(uint8([237 160 128])), ...
+    [239 191 189 239 191 189 239 191 189]);
+chk('text.lossy.valid_untouched', ...
+    okf.internal.utf8_lossy(uint8([195 169 228 184 173 240 159 152 128])), ...
+    [195 169 228 184 173 240 159 152 128]);
+% R8: percent-decoding yields bytes that are then read as UTF-8.
+chk('text.unquote.multibyte', u8(okf.internal.unquote('caf%C3%A9%20x%zz%4')), ...
+    [99 97 102 195 169 32 120 37 122 122 37 52]);
+chk('text.unquote.invalid_byte', u8(okf.internal.unquote('%FF')), [239 191 189]);
+chk('text.unquote.slash', okf.internal.unquote('a%2fb'), 'a/b');
+% R1: a byte order mark is dropped before the opening '---' is looked for.
+pb = okf.parse_text(native2unicode(uint8([239 187 191 ...
+    double(['---' nl 'type: T' nl '---' nl 'x'])]), 'UTF-8'));
+chk('text.bom.err', pb.err, '');
+chk('text.bom.body', pb.body, 'x');
+if isa(pb.meta, 'containers.Map')
+    chk('text.bom.type', pb.meta('type'), 'T');
+else
+    fails{end + 1} = 'text.bom: frontmatter behind a BOM did not parse';
+end
+pb = okf.parse_text(native2unicode(uint8([239 187 191 double('hello')]), 'UTF-8'));
+chk('text.bom.no_frontmatter_err', pb.err, 'no_frontmatter');
+chk('text.bom.no_frontmatter_body', u8(pb.body), double('hello'));
+% R6: label folding is ASCII only. U+00C9 (C3 89) must not meet U+00E9 (C3 A9).
+chk('text.ascii_lower', u8(okf.internal.ascii_lower(native2unicode( ...
+    uint8([195 137 65 90 97]), 'UTF-8'))), [195 137 97 122 97]);
+chk('text.refstyle_ascii_fold', okf.extract_links(native2unicode(uint8([ ...
+    double('Use [X y] and [') 195 137 double(['].' nl nl '[x  Y]: one.md' nl '[']) ...
+    195 169 double(']: two.md')]), 'UTF-8')), {'one.md'});
+% R2 / R3: an empty block is an empty mapping; a key repeated in ONE mapping
+% is refused, in every mapping the subset parser can hold; the same key in
+% two different mappings is not a repeat.
+pe = okf.parse_text(['---' nl '---' nl nl 'body']);
+chk('yaml.empty_block.err', pe.err, '');
+chk('yaml.empty_block.is_empty_map', isa(pe.meta, 'containers.Map') && pe.meta.Count == 0, true);
+chk('yaml.dup.two_maps_same_key', fm_err(['generated: { by: a, at: b }' nl ...
+    'verified: { by: c, at: d }']), '');
+chk('yaml.dup.block_then_top_same_key', fm_err(['g:' nl '  by: x' nl 'by: y']), '');
+chk('yaml.dup.seq_items_same_key', fm_err(['s:' nl '  - k: 1' nl '  - k: 2']), '');
+chk('yaml.dup.top', fm_err(['a: 1' nl 'b: 2' nl 'a: 3']), 'duplicate_key');
+chk('yaml.dup.block_map', fm_err(['g:' nl '  by: x' nl '  by: y']), 'duplicate_key');
+chk('yaml.dup.flow_map', fm_err('a: { k: 1, k: 2 }'), 'duplicate_key');
+chk('yaml.dup.seq_item', fm_err(['s:' nl '  - k: 1' nl '    k: 2']), 'duplicate_key');
+chk('yaml.dup.seq_flow_item', fm_err(['s:' nl '  - { k: 1, k: 2 }']), 'duplicate_key');
+chk('yaml.top_level_sequence', fm_err(['- a' nl '- b']), 'yaml_parse_error');
+% R5: the fallback is read off the leading <major>[.<minor>] digits of
+% okf_version, after trimming space, tab, CR and LF. No digits: undeclared.
+rf_true = {'0.1', '0.2', '0.2.9', '0', ' 0.2 ', '0.02', '0.x', '0.2-rc1', '', ...
+           'draft', 'v0.3', '.3'};
+rf_false = {'0.3', '0.3.0', '0.10', '1', '1.0', '0.3-rc1', '1.0-rc1'};
+for i = 1:numel(rf_true)
+    chk(sprintf('root_fallback[%s]', rf_true{i}), okf.root_fallback(rf_true{i}), true);
+end
+for i = 1:numel(rf_false)
+    chk(sprintf('root_fallback[%s]', rf_false{i}), okf.root_fallback(rf_false{i}), false);
+end
+chk('root_fallback[absent]', okf.root_fallback([]), true);
+chk('root_fallback[trimmed tab/CR/LF]', okf.root_fallback(sprintf('\t0.3\r\n')), false);
+% R6: a reference definition's target holds neither '<' nor '>'.
+chk('refdef.empty_angle_is_no_definition', ...
+    okf.extract_links(['Use [x].' nl nl '[x]: <>']), {});
+chk('refdef.angle_target', ...
+    okf.extract_links(['Use [x].' nl nl '[x]: <a.md>']), {'a.md'});
+
+% --- a file that is not valid UTF-8 does not stop the read (R16) -----------
+tmpl = tempname();
+try
+    mkdir(tmpl);
+    fid = fopen(fullfile(tmpl, 'bad.md'), 'wb');
+    fwrite(fid, [uint8(sprintf('---\ntype: Note\ntitle: Bad bytes\n---\n\nA')) ...
+                 uint8([255 66 226 130 67 240 159 10])]);
+    fclose(fid);
+    ingl = okf.ingest(tmpl);
+    chk('lossy.n_concepts', ingl.summary.n_concepts, 1);
+    chk('lossy.errors', ingl.summary.errors, 0);
+    % sha1 of the body the Python binding reads from the same bytes
+    chk('lossy.content_hash', ingl.bundle.concepts(1).content_hash, ...
+        'efc9ed9efab745bfb71cd38e7cd971d66aeccf6f');
+catch err
+    fails{end + 1} = sprintf('lossy: %s', err.message);
+end
+try
+    rmdir(tmpl, 's');
+catch
+end
+
+% --- dogfood: the repo's own bundle must ingest clean ---
+dog = okf.ingest(fullfile(here, '..', 'docs', 'okf-bundle'));
+chk('dogfood.errors', dog.summary.errors, 0);
+chk('dogfood.conformant', dog.summary.conformant, true);
+chk('dogfood.nonempty', dog.summary.n_concepts > 0, true);
+% Same condition as dogfood.errors, spelled out so a failure names the rule.
+chk('dogfood.error_rules', pairs_of(dog.findings, 'error'), {});
+
+if ~isempty(fails)
+    fprintf('FAIL\n');
+    for i = 1:numel(fails)
+        fprintf('  %s\n', fails{i});
+    end
+    error('okf:conformance', '%d conformance check(s) failed', numel(fails));
+end
 fprintf('PASS -- MATLAB binding conformant on all fixtures\n');
 end
 
@@ -424,6 +692,8 @@ elseif islogical(v)
     if v, s = 'true'; else, s = 'false'; end
 elseif isnumeric(v) && isscalar(v)
     s = sprintf('%.10g', v);
+elseif isnumeric(v)
+    s = mat2str(double(v));
 else
     s = '<value>';
 end
@@ -440,5 +710,183 @@ function out = fmt_edge(xs)
 out = {};
 for i = 1:numel(xs)
     out{end + 1} = sprintf('%s|%s', xs{i}.src_path, xs{i}.dst); %#ok<AGROW>
+end
+end
+
+function tf = is_note(k)
+%IS_NOTE A JSON key that starts with '_' is a note, not a value. jsondecode
+%   turns '_note' into the field name 'x_note' in MATLAB and keeps it in Octave.
+tf = strncmp(k, '_', 1) || strncmp(k, 'x_', 2);
+end
+
+function v = summary_get(s, k)
+if isfield(s, k)
+    v = s.(k);
+else
+    v = '<no such summary field>';
+end
+end
+
+function b = u8(s)
+%U8 The UTF-8 bytes of a char array, as a double row vector.
+b = double(unicode2native(s, 'UTF-8'));
+b = b(:)';
+end
+
+function e = fm_err(fm)
+%FM_ERR The parse error okf.parse_text reports for a frontmatter block.
+nl = sprintf('\n');
+p = okf.parse_text(['---' nl fm nl '---' nl nl 'body']);
+e = p.err;
+end
+
+function fm = fm_of(ing, path)
+fm = [];
+for i = 1:numel(ing.bundle.concepts)
+    if strcmp(ing.bundle.concepts(i).path, path)
+        fm = ing.bundle.concepts(i).frontmatter;
+    end
+end
+end
+
+function out = field_where(rows, field, where_field, where_value)
+%FIELD_WHERE rows(i).(field) as a cellstr; with WHERE_FIELD, only the rows
+%   whose WHERE_FIELD equals WHERE_VALUE.
+out = {};
+for i = 1:numel(rows)
+    if isempty(where_field) || strcmp(rows(i).(where_field), where_value)
+        out{end + 1} = rows(i).(field); %#ok<AGROW>
+    end
+end
+end
+
+function out = count_by(values)
+%COUNT_BY A cellstr as a sorted list of 'value=count': an exact map.
+out = {};
+if isempty(values)
+    return;
+end
+u = unique(values);
+for i = 1:numel(u)
+    out{end + 1} = sprintf('%s=%d', u{i}, sum(strcmp(u{i}, values))); %#ok<AGROW>
+end
+out = sort(out);
+end
+
+function out = fmt_counts(ks, vs)
+%FMT_COUNTS A json_map() result in the shape count_by() returns; notes skipped.
+out = {};
+for i = 1:numel(ks)
+    if is_note(ks{i})
+        continue;
+    end
+    out{end + 1} = sprintf('%s=%d', ks{i}, vs{i}); %#ok<AGROW>
+end
+out = sort(out);
+end
+
+function out = pairs_of(findings, severity)
+%PAIRS_OF Sorted 'path|rule' of the findings with one severity.
+out = {};
+for i = 1:numel(findings)
+    if strcmp(findings(i).severity, severity)
+        out{end + 1} = sprintf('%s|%s', findings(i).path, findings(i).rule); %#ok<AGROW>
+    end
+end
+out = sort(out);
+end
+
+function [ks, vs] = json_map(raw, key)
+%JSON_MAP The flat object stored under "KEY", read from raw JSON text.
+%   Keys come back exactly as written, which jsondecode cannot do for a key
+%   such as 'links/pct.md|my%20concept.md'. Values: char for a string, [] for
+%   null, double for a number. KEY must name one object whose values are
+%   scalars; the first occurrence of "KEY": { is used.
+ks = {};
+vs = {};
+i = regexp(raw, ['"' key '"\s*:\s*\{'], 'end', 'once');
+if isempty(i)
+    error('okf:conformance', 'no object "%s" in the expected JSON', key);
+end
+i = i + 1;
+n = numel(raw);
+while i <= n && raw(i) ~= '}'
+    if raw(i) ~= '"'
+        i = i + 1;                   % whitespace and commas between pairs
+        continue;
+    end
+    [k, i] = json_str(raw, i);
+    while raw(i) ~= ':'
+        i = i + 1;
+    end
+    i = i + 1;
+    while any(raw(i) == sprintf(' \t\r\n'))
+        i = i + 1;
+    end
+    if raw(i) == '"'
+        [v, i] = json_str(raw, i);
+    else
+        j = i;
+        while j <= n && ~any(raw(j) == sprintf(',} \t\r\n'))
+            j = j + 1;
+        end
+        word = raw(i:j - 1);
+        i = j;
+        if strcmp(word, 'null')
+            v = [];
+        else
+            v = str2double(word);
+            if isnan(v)
+                error('okf:conformance', 'object "%s" is not flat: %s', key, word);
+            end
+        end
+    end
+    ks{end + 1} = k; %#ok<AGROW>
+    vs{end + 1} = v; %#ok<AGROW>
+end
+end
+
+function [s, i] = json_str(raw, i)
+%JSON_STR The JSON string that opens at raw(i); I comes back past its close.
+%   A backslash escape keeps the character after it, which is all the
+%   expected files need (\" and \\).
+bs = char(92);
+j = i + 1;
+s = '';
+while raw(j) ~= '"'
+    if raw(j) == bs
+        j = j + 1;
+    end
+    s(end + 1) = raw(j); %#ok<AGROW>
+    j = j + 1;
+end
+i = j + 1;
+end
+
+function copy_tree(src, dst)
+%COPY_TREE Copy a directory tree byte for byte. copyfile is not used: given
+%   a directory, MATLAB copies its contents and Octave may copy the directory
+%   itself, depending on whether the destination exists.
+if exist(dst, 'dir') ~= 7
+    mkdir(dst);
+end
+entries = dir(src);
+for i = 1:numel(entries)
+    name = entries(i).name;
+    if strcmp(name, '.') || strcmp(name, '..')
+        continue;
+    end
+    s = fullfile(src, name);
+    d = fullfile(dst, name);
+    if entries(i).isdir
+        copy_tree(s, d);
+    else
+        fid = fopen(s, 'rb');
+        bytes = fread(fid, Inf, '*uint8');
+        fclose(fid);
+        fid = fopen(d, 'wb');
+        fwrite(fid, bytes);
+        fclose(fid);
+    end
 end
 end

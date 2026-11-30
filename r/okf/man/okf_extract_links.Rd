@@ -2,7 +2,7 @@
 % Please edit documentation in R/okf.R
 \name{okf_extract_links}
 \alias{okf_extract_links}
-\title{Extract markdown link targets from a concept body (OKF cross-links, sec. 4).}
+\title{Extract markdown link targets from a concept body (SPEC 6.1).}
 \usage{
 okf_extract_links(body)
 }
@@ -13,5 +13,12 @@ okf_extract_links(body)
 Character vector of raw link targets (as written).
 }
 \description{
-Extract markdown link targets from a concept body (OKF cross-links, sec. 4).
+Fenced code is masked first. Inline `[text](target)` links come first, in
+document order, then reference-style links in definition order. A
+reference-style link is counted once per *definition* that the body uses,
+not once per use: `[text][label]`, `[label][]` and `[label]` all point at
+the one `[label]: target` line. A definition is used when `[label]` occurs
+anywhere outside the definition lines, labels compared case-insensitively
+(ASCII) with whitespace collapsed. The first definition of a label wins. A
+label that starts with `^` is a footnote, not a link.
 }

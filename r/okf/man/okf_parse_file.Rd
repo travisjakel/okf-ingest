@@ -12,7 +12,7 @@ okf_parse_file(path)
 \value{
 A list with `meta` (parsed frontmatter, or `NULL`), `body`, and
   `err` (`NA` on success, else `"no_frontmatter"`, `"unclosed_frontmatter"`,
-  or `"yaml_parse_error"`).
+  `"duplicate_key"` or `"yaml_parse_error"`).
 }
 \description{
 Parse the YAML frontmatter and body of a single OKF concept file.

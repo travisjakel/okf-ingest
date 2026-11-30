@@ -36,6 +36,7 @@ Ingested ingest_bundle(Bundle b) {
     for (const Link& l : ing.links) {
         if (l.target == "missing") ++s.links_broken;
     }
+    s.not_concepts = b.not_concepts.size();
     ing.bundle = std::move(b);
     return ing;
 }

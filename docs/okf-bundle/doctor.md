@@ -2,8 +2,7 @@
 type: Runbook
 title: Doctor
 description: One-shot health/maintenance report with a score, CI exit codes, and opt-in safe auto-fixes.
-timestamp: 2026-06-23T00:00:00Z
-generated: { by: hand, at: 2026-06-23T00:00:00Z }
+generated: { by: "team:okf-ingest", at: "2026-11-30T00:00:00Z" }
 status: stable
 tags: [doctor, maintenance, health, ci]
 ---
@@ -28,3 +27,11 @@ It complements [incremental](incremental.md) re-ingest and the [CLI](cli.md).
 Also flagged: `duplicate_identity` (an id/alias claimed twice — breaks
 by-name resolution) and info-level `hub_concentration`. Pages with
 `reviewed: true` are human-validated: `--fix` never edits them.
+
+The [trust & lifecycle](trust.md) rules follow OKF v0.3: `verified_event_incomplete`
+(an event without `by` or a parseable `at`, which consumers ignore),
+`verification_not_current` (info: every event is older than `generated.at`),
+`actor_not_spec_form` (an actor that is neither `<producer>/<version>` nor
+`<scheme>:<id>`), `superseded_by_not_deprecated`, `stale_after_malformed`
+(counted as stale, never as fresh) and `timestamp_not_instant` (a value that is
+neither a date-time with an offset nor a date).

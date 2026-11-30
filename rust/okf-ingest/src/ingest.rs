@@ -50,6 +50,7 @@ pub fn ingest_bundle(bundle: Bundle) -> Ingested {
             .count(),
         links_total: lk.len(),
         links_broken: lk.iter().filter(|l| l.target == "missing").count(),
+        not_concepts: bundle.not_concepts.len(),
     };
     Ingested {
         bundle,

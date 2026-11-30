@@ -15,6 +15,9 @@ from . import okf as _okf
 from .html import _relpath
 
 _ISO = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+# SPEC 7: `<producer>/<version>` for agents and tools, `<scheme>:<id>` otherwise.
+# The id is opaque and may hold spaces; the scheme may not.
+_ACTOR = re.compile(r"^([^\s/:]+/\S.*|[A-Za-z][A-Za-z0-9+.-]*:\S.*)$")
 
 
 def doctor(con, now: Optional[str] = None, stale_days: Optional[int] = None) -> dict:
@@ -115,7 +118,9 @@ def doctor(con, now: Optional[str] = None, stale_days: Optional[int] = None) -> 
     # fields specified there. These rules are that derivation, and nothing here
     # guesses at a value the spec does not define.
     from .trust import (instant as _instant, family_misshaped as _misshaped,
-                        timestamps_not_instant as _not_instant)
+                        timestamps_not_instant as _not_instant,
+                        verified_events as _events, blank as _blank,
+                        OKF_STATUS as _OKF_STATUS)
 
     def _add(path, sev, rule, msg):
         issues.append({"path": path, "severity": sev, "rule": rule, "message": msg})
@@ -127,8 +132,9 @@ def doctor(con, now: Optional[str] = None, stale_days: Optional[int] = None) -> 
     for r in nonres:
         if r[5] and not r[4]:
             _add(r[0], "info", "status_not_spec_vocabulary",
-                 f"status {r[5]} is not draft/stable/deprecated (SPEC 5.4); treated as absent "
-                 f"(map it in the bundle-root .okfstatus to keep the lifecycle)")
+                 f"status {r[5]} is not draft/stable/deprecated, so a consumer reads the "
+                 f"concept as not current (SPEC 5.4); map it in the bundle-root .okfstatus "
+                 f"to keep the lifecycle")
 
     # The same collision, generalised: a v0.2 family key carrying something
     # other than the v0.2 shape. The R_Files wiki writes `sources: 3` (a count).
@@ -153,9 +159,46 @@ def doctor(con, now: Optional[str] = None, stale_days: Optional[int] = None) -> 
         bad = _not_instant(fm)
         if bad:
             _add(path, "warn", "timestamp_not_instant",
-                 "not an ISO-8601 datetime with explicit offset (SPEC 5, upstream PR #6): "
+                 "not an RFC 3339 date-time with an offset, nor a date (SPEC 5): "
                  + ", ".join(f"{k}={v}" for k, v in bad)
-                 + "; a date reads as 00:00:00Z, anything else is ignored")
+                 + "; the value has no instant and is ignored")
+        # SPEC 5.2 / 5.3: an event needs both `by` and `at`, and only an event at
+        # or after generated.at counts toward the trust tier.
+        valid, current, incomplete = _events(fm)
+        if incomplete:
+            _add(path, "warn", "verified_event_incomplete",
+                 f"{incomplete} verified event(s) lack by or a parseable at; "
+                 "consumers ignore them (SPEC 5.2)")
+        if valid and not current:
+            _add(path, "info", "verification_not_current",
+                 "every verified event is older than generated.at, so the concept "
+                 "reads as unverified until it is confirmed again (SPEC 5.3)")
+        # SPEC 7: an actor is <producer>/<version> or <scheme>:<id>.
+        actors = []
+        gen = fm.get("generated")
+        if isinstance(gen, dict) and not _blank(gen.get("by")):
+            actors.append(("generated.by", gen.get("by")))
+        actors += [(f"verified[{i}].by", e.get("by")) for i, e in enumerate(valid)]
+        srcs = fm.get("sources")
+        for i, s in enumerate(srcs if isinstance(srcs, list) else []):
+            if isinstance(s, dict) and not _blank(s.get("author")):
+                actors.append((f"sources[{i}].author", s.get("author")))
+        bad_actors = [(k, v) for k, v in actors
+                      if not (isinstance(v, str) and _ACTOR.match(v))]
+        if bad_actors:
+            _add(path, "warn", "actor_not_spec_form",
+                 "not <producer>/<version> or <scheme>:<id> (SPEC 7): "
+                 + ", ".join(f"{k}={v}" for k, v in bad_actors)
+                 + "; write a person as human:<id>")
+        # SPEC 5.4: superseded_by has a meaning only on a deprecated concept.
+        if not _blank(fm.get("superseded_by")) and fm.get("status") != "deprecated":
+            _add(path, "warn", "superseded_by_not_deprecated",
+                 "superseded_by has a meaning only with status: deprecated (SPEC 5.4)")
+        # SPEC 5.5: a stale_after that does not parse is never treated as fresh.
+        sa = fm.get("stale_after")
+        if not _blank(sa) and _instant(sa if isinstance(sa, str) else str(sa)) is None:
+            _add(path, "warn", "stale_after_malformed",
+                 f"stale_after {sa} does not parse, so the concept counts as stale (SPEC 5.5)")
 
     # SPEC 5.5 staleness: an absolute instant, so this is a plain comparison.
     # It supersedes the age-heuristic `stale_timestamp` above, which guesses.
@@ -291,8 +334,8 @@ def doctor_fix(root: str) -> list:
     for k in known:
         bn.setdefault(base_of(k), []).append(k)
     for link in lk:
-        if link["resolved"]:
-            continue
+        if link["target"] != "missing":
+            continue                            # a file, a directory or a scope is not broken
         raw, src = link["dst_raw"], link["src_path"]
         if src in reviewed:
             continue                            # protected page: report, don't edit

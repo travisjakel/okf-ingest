@@ -3,7 +3,21 @@ function p = parse_text(txt)
 %   P = OKF.PARSE_TEXT(TXT) returns a struct with fields:
 %     meta  -- containers.Map of frontmatter (or [])
 %     body  -- normalized body text (EOLs stripped like Python splitlines)
-%     err   -- '' | 'no_frontmatter' | 'unclosed_frontmatter' | 'yaml_parse_error'
+%     err   -- '' | 'no_frontmatter' | 'unclosed_frontmatter' |
+%              'yaml_parse_error' | 'duplicate_key'
+%   An empty frontmatter block (the opening '---' directly followed by the
+%   closing one, or holding only comments) is an EMPTY map with err '': no
+%   type, so not a concept, and not an error.
+
+% A UTF-8 byte order mark is not content. Left in, it hides the opening
+% '---', so a file with real frontmatter reads as having none.
+% U+FEFF is one char in MATLAB (UTF-16) and three in Octave (UTF-8 bytes), so
+% the mark is spelled by the same decoder that produced TXT instead of being
+% written as a literal.
+bom = native2unicode(uint8([239 187 191]), 'UTF-8');
+if ~isempty(bom) && numel(txt) >= numel(bom) && strncmp(txt, bom, numel(bom))
+    txt = txt(numel(bom) + 1:end);
+end
 raw = okf.internal.split_lines(txt);
 full_txt = strjoin(raw, sprintf('\n'));
 i = 1;
@@ -32,15 +46,23 @@ if close_i < numel(raw)
 else
     body = '';
 end
+perr = '';
 try
     meta = okf.yaml_parse(fm);
-catch
+catch err
     meta = [];
+    if strcmp(err.identifier, 'okf:yaml_duplicate_key')
+        perr = 'duplicate_key';
+    else
+        perr = 'yaml_parse_error';
+    end
 end
-% An empty map is what PyYAML returns as None (empty / comment-only
-% frontmatter) -> the same yaml_parse_error.
-if ~isa(meta, 'containers.Map') || meta.Count == 0
-    p = struct('meta', [], 'body', body, 'err', 'yaml_parse_error');
+if isempty(perr) && ~isa(meta, 'containers.Map')
+    perr = 'yaml_parse_error';
+end
+if ~isempty(perr)
+    % No metadata is kept from a block that does not parse.
+    p = struct('meta', [], 'body', body, 'err', perr);
     return;
 end
 p = struct('meta', meta, 'body', body, 'err', '');

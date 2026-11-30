@@ -1,4 +1,4 @@
-"""OKF v0.2 trust, lifecycle, provenance and attested-computation semantics.
+"""OKF v0.3 trust, lifecycle, provenance and attested-computation semantics.
 
 Everything here reads frontmatter families the core already preserves verbatim
 and DERIVES meaning from them, which SPEC 11 asks consumers to do: "consumers
@@ -16,18 +16,28 @@ import os
 import re
 from typing import Optional
 
-from .okf import _ISO, _is_external, _is_scope, _norm, resolve_path  # noqa: F401
+from .okf import _ISO, _is_external, _is_scope, _norm, resolve_path, _mask_fences  # noqa: F401
 
 # SPEC 5.4: the lifecycle vocabulary is closed. A value outside it is NOT a
-# lifecycle status and must not be guessed at: the R_Files wiki, for one, uses
-# `status: active|settled|open|archived` (plus free prose) on 218 concepts, a
-# producer extension that collides with this key. Treated as absent.
+# lifecycle status and must not be guessed at -- producers reuse the key for
+# their own vocabulary (`active`, `archived`, free prose). Since v0.3 the spec
+# says what such a value means: it "is not `stable`", so the concept is not
+# current. `status` therefore stays None for it, `status_raw` keeps the value
+# as written, and `is_current` is False.
 OKF_STATUS = ("draft", "stable", "deprecated")
+# What a filter to current knowledge keeps (SPEC 5.4). A draft is current: it is
+# the live version, only unreviewed.
+CURRENT_STATUS = ("stable", "draft")
 
 _FOOTNOTE = re.compile(r"^\[\^([^]]+)\]:", re.M)
-_COMPUTATION_H = re.compile(r"^#+[ \t]+Computation[ \t]*$")
-_HEADING = re.compile(r"^#+[ \t]")
-_FENCE = re.compile(r"^[ \t]*```")
+# An ATX heading: 1-6 `#`, a space, the text, an optional closing run of `#`.
+_ATX = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+_CFENCE = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
+
+
+def blank(x) -> bool:
+    """SPEC 11.2: null, an empty string and an empty list mean an absent key."""
+    return x is None or x == "" or x == []
 
 
 def _maplist(x) -> list:
@@ -99,27 +109,35 @@ def _status(fm: dict, aliases: Optional[dict] = None) -> Optional[str]:
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
+_RFC3339 = re.compile(
+    r"^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:?\d{2})$")
+
+
 def instant(x) -> Optional[_dt.datetime]:
-    """Parse an ISO-8601 instant with an explicit offset; None if it is not one.
+    """Parse a SPEC 5 timestamp; None if it is not one.
 
-    Deliberately strict: SPEC 5 says every timestamp-valued key carries an
-    explicit UTC offset, and a bare local datetime has no defined instant.
+    v0.3 allows exactly two forms: an RFC 3339 date-time with an offset, and an
+    RFC 3339 full-date, which means the start of that day in UTC. A date-time
+    WITHOUT an offset has no defined instant and stays invalid.
 
-    One exception: a bare ``YYYY-MM-DD`` reads as midnight UTC that day. It was
-    the normative ``stale_after`` form until upstream PR #6 (2026-08-21) and
-    v0.2 bundles written before then still carry it. Reading it as "no
-    instant" made such a concept silently never stale -- the fixture's
-    ``stale_after: 2027-01-01`` was still fresh at 2099. Midnight UTC is the
-    earliest reading of the date, so the concept goes stale no later than its
-    writer meant. ``doctor`` reports the form as ``timestamp_not_instant``.
+    Reading a bare date as "no instant" (before 0.13.1) made such a concept
+    silently never stale: the fixture's ``stale_after: 2027-01-01`` was still
+    fresh at 2099.
     """
-    if isinstance(x, str) and _DATE.match(x):
-        x = x + "T00:00:00Z"
-    if not isinstance(x, str) or not x or not _ISO.match(x):
+    if not isinstance(x, str) or not x:
         return None
-    y = x[:-1] + "+00:00" if x.endswith("Z") else x
+    if _DATE.match(x):
+        x = x + "T00:00:00Z"
+    if not _RFC3339.match(x):
+        return None
+    y = x.upper()
+    y = y[:-1] + "+00:00" if y.endswith("Z") else y
     if re.search(r"[+-]\d{4}$", y):
         y = y[:-2] + ":" + y[-2:]
+    # fromisoformat() before Python 3.11 takes 3 or 6 fractional digits only.
+    m = re.match(r"^(.*T\d{2}:\d{2}:\d{2})(\.\d+)?(.*)$", y)
+    if m and m.group(2):
+        y = m.group(1) + (m.group(2) + "000000")[:7] + m.group(3)
     try:
         return _dt.datetime.fromisoformat(y)
     except ValueError:
@@ -127,8 +145,9 @@ def instant(x) -> Optional[_dt.datetime]:
 
 
 def timestamps_not_instant(fm) -> list:
-    """Every SPEC 5 timestamp-valued key that is not an offset datetime, as
-    ``(key, value)`` pairs. ``generated.at`` is checked only beside a legacy
+    """Every SPEC 5 timestamp-valued key whose value is neither of the two
+    forms v0.3 allows (a date-time with an offset, or a date), as ``(key,
+    value)`` pairs. ``generated.at`` is checked only beside a legacy
     ``timestamp``: alone it IS the concept timestamp, which ``validate()``
     already reports as ``timestamp_not_iso8601``."""
     if not isinstance(fm, dict):
@@ -151,8 +170,7 @@ def timestamps_not_instant(fm) -> list:
         if isinstance(suw, dict):
             vals += [(f"sources[{i}].usage_window.from", suw.get("from")),
                      (f"sources[{i}].usage_window.to", suw.get("to"))]
-    return [(k, v) for k, v in vals
-            if v is not None and not (isinstance(v, str) and _ISO.match(v))]
+    return [(k, v) for k, v in vals if not blank(v) and instant(v) is None]
 
 
 def _latest(ats: list) -> Optional[str]:
@@ -169,14 +187,48 @@ def _latest(ats: list) -> Optional[str]:
     return max(good, key=lambda p: p[0])[1]
 
 
-def trust(b, now: Optional[str] = None) -> list:
-    """Derive the OKF v0.2 trust and lifecycle state of every concept.
+def verified_events(fm) -> tuple:
+    """The verification events of a concept, split as SPEC 5.2 and 5.3 ask.
 
-    Trust tiers follow SPEC 5.3 exactly: no ``verified`` key is ``unverified``,
-    ``verified`` by non-``human:`` actors only is ``machine-confirmed``, and any
-    ``human:<id>`` verifier is ``human-reviewed``. Staleness follows SPEC 5.5: a
-    concept is stale when ``now >= stale_after``, an absolute instant, which
-    keeps the decision a plain comparison with no reference to when it was read.
+    Returns (valid, current, incomplete). An event needs both ``by`` and a
+    parseable ``at``; one without is ignored (and counted in ``incomplete``).
+    A valid event is CURRENT when its ``at`` is at or after ``generated.at``,
+    or when the concept records no generation time. Only current events give
+    the trust tier: when an agent rewrites a concept after a human review, the
+    human did not read the new text."""
+    fm = fm if isinstance(fm, dict) else {}
+    raw = fm.get("verified")
+    if blank(raw):
+        return [], [], 0
+    entries = raw if isinstance(raw, list) else [raw]
+    valid, incomplete = [], 0
+    for e in entries:
+        if (isinstance(e, dict) and isinstance(e.get("by"), str) and e.get("by")
+                and instant(e.get("at")) is not None):
+            valid.append(e)
+        else:
+            incomplete += 1
+    gen = fm.get("generated")
+    gat = gen.get("at") if isinstance(gen, dict) else None
+    if blank(gat):
+        gat = fm.get("timestamp")          # v0.1 fallback (SPEC Appendix B)
+    g_t = instant(gat)
+    current = [e for e in valid if g_t is None or instant(e["at"]) >= g_t]
+    return valid, current, incomplete
+
+
+def trust(b, now: Optional[str] = None) -> list:
+    """Derive the OKF v0.3 trust and lifecycle state of every concept.
+
+    Trust tiers follow SPEC 5.3: no CURRENT verification event is
+    ``unverified``, current events by non-``human:`` actors only is
+    ``machine-confirmed``, and a current event by a ``human:<id>`` actor is
+    ``human-reviewed``. An event is current when it is at or after
+    ``generated.at``. Staleness follows SPEC 5.5: a concept is stale when
+    ``now >= stale_after``, an absolute instant, and a ``stale_after`` that does
+    not parse is never treated as fresh. ``is_current`` is the SPEC 5.4 filter
+    to current knowledge: stable or draft, so neither deprecated nor a status
+    outside the vocabulary.
     """
     ref = now or _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     now_t = instant(ref)
@@ -184,31 +236,38 @@ def trust(b, now: Optional[str] = None) -> list:
     out = []
     for c in b.concepts:
         fm = c.frontmatter or {}
-        vs = _maplist(fm.get("verified"))
-        ats = [v.get("at") for v in vs]
-        bys = [v.get("by") for v in vs if isinstance(v.get("by"), str)]
-        if not vs:
+        valid, current, _inc = verified_events(fm)
+        bys = [e["by"] for e in valid]
+        if not current:
             tier = "unverified"
-        elif any(x.startswith("human:") for x in bys):
+        elif any(e["by"].startswith("human:") for e in current):
             tier = "human-reviewed"
         else:
             tier = "machine-confirmed"
-        sa = fm.get("stale_after")
-        sa = sa if isinstance(sa, str) else None
+        sa_raw = fm.get("stale_after")
+        sa = None if blank(sa_raw) else str(sa_raw)
         sa_t = instant(sa)
+        malformed = sa is not None and sa_t is None
         gen = fm.get("generated")
         raw = fm.get("status")
+        raw = None if blank(raw) else (raw if isinstance(raw, str) else str(raw))
+        st = _status(fm, aliases)
+        sup = fm.get("superseded_by")
         out.append({
             "path": c.path,
-            "status": _status(fm, aliases),
-            "status_raw": raw if isinstance(raw, str) else None,
+            "status": st,
+            "status_raw": raw,
+            "is_current": (raw is None) or (st in CURRENT_STATUS),
+            "superseded_by": sup if isinstance(sup, str) and sup else None,
             "stale_after": sa,
-            "is_stale": bool(sa_t and now_t and now_t >= sa_t),
+            "stale_after_malformed": malformed,
+            "is_stale": malformed or bool(sa_t and now_t and now_t >= sa_t),
             "trust_tier": tier,
-            "verified_at": _latest(ats),
+            "verified_at": _latest([e["at"] for e in valid]),
             "verified_by": "; ".join(bys) if bys else None,
             "generated_by": gen.get("by") if isinstance(gen, dict) else None,
-            "n_verified": len(vs),
+            "n_verified": len(valid),
+            "n_current": len(current),
         })
     return out
 
@@ -252,22 +311,44 @@ def sources(b) -> list:
 
 
 def computation_fence(body: str) -> Optional[str]:
-    """The single fenced block under a ``# Computation`` heading (SPEC 10.3).
+    """The inline computation of an Attested Computation (SPEC 10.3): the first
+    fenced code block in the section headed ``Computation``, at any ATX heading
+    level. The section ends at the next heading of the same or a higher level.
 
-    Returns the fence CONTENTS, or None when the heading or the fence is absent.
+    Returns the fence CONTENTS, or None when the section or a closed fence is
+    absent. Headings inside a fenced block are not headings.
     """
     lines = (body or "").split("\n")
-    h = [i for i, l in enumerate(lines) if _COMPUTATION_H.match(l)]
-    if not h or h[0] >= len(lines) - 1:
-        return None
-    rest = lines[h[0] + 1:]
-    nxt = [i for i, l in enumerate(rest) if _HEADING.match(l)]
-    if nxt:
-        rest = rest[:nxt[0]]
-    op = [i for i, l in enumerate(rest) if _FENCE.match(l)]
-    if len(op) < 2:
-        return None
-    return "\n".join(rest[op[0] + 1:op[1]])
+    level, i, n = None, 0, len(lines)
+    fence_ch, fence_len = "", 0
+    while i < n:
+        ln = lines[i]
+        f = _CFENCE.match(ln)
+        if fence_ch:
+            if f and f.group(1)[0] == fence_ch and len(f.group(1)) >= fence_len and not f.group(2).strip():
+                fence_ch, fence_len = "", 0
+            i += 1
+            continue
+        if f:
+            if level is not None:
+                ch, run = f.group(1)[0], len(f.group(1))
+                for j in range(i + 1, n):
+                    g = _CFENCE.match(lines[j])
+                    if g and g.group(1)[0] == ch and len(g.group(1)) >= run and not g.group(2).strip():
+                        return "\n".join(lines[i + 1:j])
+                return None
+            fence_ch, fence_len = f.group(1)[0], len(f.group(1))
+            i += 1
+            continue
+        h = _ATX.match(ln)
+        if h:
+            depth = len(h.group(1))
+            if level is not None and depth <= level:
+                return None
+            if level is None and h.group(2).strip().lower() == "computation":
+                level = depth
+        i += 1
+    return None
 
 
 def computations(b, now: Optional[str] = None) -> list:
@@ -297,7 +378,7 @@ def computations(b, now: Optional[str] = None) -> list:
         else:
             form = "none"
         if form in ("file", "both"):
-            p, _how = resolve_path(cp, c.path, targets)
+            p, _how = resolve_path(cp, c.path, targets, b.root_fallback)
             txt = None
             if p:
                 try:
@@ -311,8 +392,17 @@ def computations(b, now: Optional[str] = None) -> list:
         ex = fm.get("executor") if isinstance(fm.get("executor"), dict) else {}
         at = fm.get("attester") if isinstance(fm.get("attester"), dict) else {}
         t = tr.get(c.path, {})
+        runtime = fm.get("runtime")
+        ares = at.get("resource")
+        ares = ares if isinstance(ares, str) and ares else None
+        aok = bool(ares) and (_is_external(ares) or resolve_path(
+            ares, c.path, targets, b.root_fallback, getattr(b, "dirs", None))[0] is not None)
         out.append({
             "path": c.path, "title": c.title, "runtime": fm.get("runtime"),
+            # SPEC 10.2 / 10.3: a value MUST NOT be shown as attested without a
+            # runtime and an attester, and a computation that cannot be found
+            # makes the concept not attestable.
+            "attestable": bool(not blank(runtime) and aok and txt is not None),
             "computation_path": cp, "computation": txt, "form": form,
             "n_parameters": len(ps), "parameters": json.dumps(ps),
             "executor": ex.get("resource"), "receipt": json.dumps(ex.get("receipt")),

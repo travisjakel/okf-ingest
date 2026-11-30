@@ -1,0 +1,370 @@
+{
+  "_note": "OKF v0.3 (open-knowledge-format/open-knowledge-format SPEC.md, commit 527e81a). The bundle declares okf_version 0.3, so it gets no v0.2 fallback. Every value here was produced by the Python binding and then compared with the spec repository's own tools at that commit: skills/okf-generate/scripts/validate.py agrees on every conformance error and on which files are not concepts, and skills/okf-consume/scripts/scan.py agrees on the trust tier, current flag and stale flag of every concept. The one disagreement is upstream's: validate.py reads the `## ` line inside the fenced block of log.md as a date heading (their issue #27); a fenced line is not a heading.",
+  "bundle": {
+    "okf_version": "0.3",
+    "n_files": 21,
+    "n_concepts": 18,
+    "n_conformant": 18,
+    "conformant": true,
+    "errors": 0,
+    "warnings": 4,
+    "links_total": 45,
+    "links_broken": 2,
+    "not_concepts": 2
+  },
+  "_bundle_note": "n_files counts the files read as concepts or reserved files: the concepts + index.md + metrics/index.md + log.md. README.md and notype.md are not in it. links_broken counts target == 'missing' only: links/pct.md -> missing.md, and the computation path of computations/rootonly.md, which exists only under the bundle root and gets no fallback in a 0.3 bundle.",
+  "root_fallback": false,
+  "not_concepts": [
+    "README.md",
+    "notype.md"
+  ],
+  "_not_concepts_note": "SPEC 3.2: README.md has no frontmatter and notype.md has frontmatter without `type`. Neither is a concept, neither is an error, each is one `not_a_concept` warning, and both stay in the file set (index.md's link to README.md is a non_concept_target, not a broken link). Their own links are not bundle edges.",
+  "concepts": [
+    "computations/inline.md",
+    "computations/rel.md",
+    "computations/rootonly.md",
+    "links/my concept.md",
+    "links/pct.md",
+    "links/refstyle.md",
+    "links/wiki.md",
+    "metrics/new.md",
+    "metrics/old.md",
+    "shape/bom.md",
+    "shape/tags.md",
+    "status/unknown.md",
+    "trust/bare_team.md",
+    "trust/incomplete.md",
+    "trust/malformed_stale.md",
+    "trust/mixed.md",
+    "trust/native_ts.md",
+    "trust/stale_human.md"
+  ],
+  "validation": {
+    "rule_counts": {
+      "broken_link": 1,
+      "broken_reference": 1,
+      "non_concept_target": 5,
+      "not_a_concept": 2
+    },
+    "forbidden_rules": [
+      "frontmatter_unparseable",
+      "duplicate_key",
+      "index_frontmatter",
+      "log_frontmatter",
+      "log_heading_not_date",
+      "path_root_relative",
+      "orphan",
+      "missing_title",
+      "missing_description",
+      "missing_timestamp",
+      "timestamp_not_iso8601"
+    ],
+    "_note": "log_heading_not_date is forbidden on purpose: log.md holds a `## ` line inside a fenced code block, and a binding that does not mask fences before reading headings reports it. path_root_relative is forbidden because the bundle declares 0.3. timestamp_not_iso8601 is forbidden although trust/native_ts.md writes its timestamps unquoted."
+  },
+  "links": {
+    "by_kind": {
+      "attester": 3,
+      "body": 38,
+      "computation": 2,
+      "superseded_by": 1,
+      "wikilink": 1
+    },
+    "by_target": {
+      "concept": 36,
+      "dir": 2,
+      "file": 5,
+      "missing": 2
+    },
+    "_note": "by_target.dir = 2: index.md -> metrics/ and links/pct.md -> ../metrics/. A link to a directory is valid (SPEC 6.1) and is neither an edge nor a finding."
+  },
+  "resolutions": {
+    "_note": "src|raw -> the concept path the reference resolves to, or null. Percent-encoded targets are decoded (SPEC 6), a path field without a leading slash resolves from its own file, and superseded_by is a graph edge (SPEC 6.2, 6.4). links/refstyle.md defines [nm] twice: the first definition wins, so ../metrics/new.md is present. [[New metric]] resolves because okf-ingest reads wikilinks as an extension; SPEC 6.1 says they are not links in OKF, and the row carries kind 'wikilink'.",
+    "index.md|links/my%20concept.md": "links/my concept.md",
+    "links/pct.md|my%20concept.md": "links/my concept.md",
+    "links/pct.md|../metrics/": null,
+    "links/pct.md|missing.md": null,
+    "links/my concept.md|../metrics/old.md#definition": "metrics/old.md",
+    "links/refstyle.md|../metrics/new.md": "metrics/new.md",
+    "links/refstyle.md|my%20concept.md": "links/my concept.md",
+    "links/refstyle.md|../metrics/old.md": "metrics/old.md",
+    "links/wiki.md|New metric": "metrics/new.md",
+    "metrics/old.md|/metrics/new.md": "metrics/new.md",
+    "computations/rel.md|lib/q.sql": null,
+    "computations/rootonly.md|rootlib/only.sql": null
+  },
+  "link_rows_from": {
+    "_note": "How many link rows each of these sources produces. links/refstyle.md is 3: one per reference definition the body uses, with the unused [unused] definition, the external [ext] definition and the [^fn] footnote definition producing none. links/pct.md is 3: the link that leaves the bundle root and the bare #fragment produce no row at all.",
+    "links/refstyle.md": 3,
+    "links/pct.md": 3,
+    "index.md": 20
+  },
+  "must_not_extract": [
+    "../status/unknown.md",
+    "https://example.com/not-in-the-bundle",
+    "../../outside.md",
+    "#top",
+    "#concepts"
+  ],
+  "_must_not_extract_note": "dst_raw values that must appear in no link row. ../status/unknown.md is only the target of an unused reference definition in links/refstyle.md (status/unknown.md links to new.md, never the other way).",
+  "r_python_only": {
+    "_note": "Not part of the five-port core: the catalog, trust, the computation contracts, doctor and context are the R and Python surface.",
+    "now": "2026-11-30T00:00:00Z",
+    "metadata": {
+      "title": "OKF v0.3 fixture",
+      "description": "One concept per rule that v0.3 changed. Use it to check a consumer.",
+      "license": "CC-BY-4.0"
+    },
+    "trust": {
+      "computations/inline.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "computations/rel.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "computations/rootonly.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "links/my concept.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "links/pct.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "links/refstyle.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "links/wiki.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "metrics/new.md": {
+        "trust_tier": "unverified",
+        "status": "stable",
+        "status_raw": "stable",
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "metrics/old.md": {
+        "trust_tier": "unverified",
+        "status": "deprecated",
+        "status_raw": "deprecated",
+        "is_current": false,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": "/metrics/new.md",
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "shape/bom.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "shape/tags.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "status/unknown.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": "active",
+        "is_current": false,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "trust/bare_team.md": {
+        "trust_tier": "machine-confirmed",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 1,
+        "n_current": 1
+      },
+      "trust/incomplete.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "trust/malformed_stale.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": true,
+        "stale_after_malformed": true,
+        "superseded_by": null,
+        "n_verified": 0,
+        "n_current": 0
+      },
+      "trust/mixed.md": {
+        "trust_tier": "machine-confirmed",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 2,
+        "n_current": 1
+      },
+      "trust/native_ts.md": {
+        "trust_tier": "human-reviewed",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": true,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 1,
+        "n_current": 1
+      },
+      "trust/stale_human.md": {
+        "trust_tier": "unverified",
+        "status": null,
+        "status_raw": null,
+        "is_current": true,
+        "is_stale": false,
+        "stale_after_malformed": false,
+        "superseded_by": null,
+        "n_verified": 1,
+        "n_current": 0
+      }
+    },
+    "computations": {
+      "computations/inline.md": {
+        "form": "inline",
+        "attestable": true,
+        "computation": "SELECT @year AS year"
+      },
+      "computations/rel.md": {
+        "form": "file",
+        "attestable": true,
+        "computation": "SELECT 'file-relative' AS which"
+      },
+      "computations/rootonly.md": {
+        "form": "file",
+        "attestable": false,
+        "computation": null
+      }
+    },
+    "doctor_rule_counts": {
+      "not_a_concept": 2,
+      "non_concept_target": 5,
+      "broken_link": 1,
+      "broken_reference": 1,
+      "status_not_spec_vocabulary": 1,
+      "timestamp_not_instant": 2,
+      "verified_event_incomplete": 1,
+      "stale_after_malformed": 1,
+      "verification_not_current": 1,
+      "stale_after_passed": 1,
+      "deprecated_inbound": 4
+    },
+    "doctor_score": 61,
+    "tags": {
+      "shape/tags.md": "alpha, beta"
+    },
+    "untyped_keep": {
+      "n_concepts": 20,
+      "not_concepts": 0,
+      "errors": 0,
+      "untyped_concept": 2
+    },
+    "context_current_only": {
+      "replaced": [
+        {
+          "from": "metrics/old.md",
+          "to": "metrics/new.md"
+        }
+      ],
+      "excluded": [
+        "status/unknown.md"
+      ],
+      "n_included": 16
+    }
+  }
+}

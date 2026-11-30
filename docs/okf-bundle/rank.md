@@ -2,8 +2,7 @@
 type: Runbook
 title: Rank
 description: Personalized PageRank relevance over the concept graph — exact power iteration, deterministic, no embeddings; powers relevance-weighted context.
-timestamp: 2026-07-02T00:00:00Z
-generated: { by: hand, at: 2026-07-02T00:00:00Z }
+generated: { by: "team:okf-ingest", at: "2026-07-02T00:00:00Z" }
 status: stable
 tags: [rank, pagerank, retrieval, graph]
 ---

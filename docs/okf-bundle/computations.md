@@ -2,20 +2,19 @@
 type: Concept
 title: Attested Computations
 description: SPEC 10 — a figure a document states can be bound to parameters, executed, and proved to be the number that ran.
-timestamp: 2026-09-17T00:00:00Z
-generated: { by: hand, at: 2026-09-17T00:00:00Z }
+generated: { by: "team:okf-ingest", at: "2026-11-30T00:00:00Z" }
 status: stable
 sources:
   - id: okf-spec-s10
-    resource: https://github.com/GoogleCloudPlatform/open-knowledge-format
-    title: OKF v0.2, section 10
+    resource: https://github.com/open-knowledge-format/open-knowledge-format
+    title: OKF v0.3, section 10
   - id: bind-r
     resource: references/r-binding.md
     title: okf_computations / okf_bind / okf_canonicalize (R)
   - id: fixture
     resource: references/conformance-corpus.md
     title: The conformance fixture for attested computations
-tags: [okf, attestation, computation, v0.2]
+tags: [okf, attestation, computation]
 ---
 
 # Attested Computations
@@ -26,8 +25,13 @@ itself, so a consumer can bind, run, and check rather than trust.
 
 okf-ingest supplies the reading half and the binding[^bind-r]:
 
-- `okf_computations(rd)` — every concept carrying a `# Computation` block, with
-  its `parameters`, `runtime`, `executor`, `attester` and `stale_after`.
+- `okf_computations(rd)` — every Attested Computation, with its `parameters`,
+  `runtime`, `executor`, `attester` and `stale_after`. The computation is the
+  file named by `computation`, or else the first fenced block in the section
+  headed `Computation`, at any heading level (SPEC 10.3). The `attestable`
+  column is false when the concept has no `runtime`, no attester that resolves,
+  or no computation that can be found: a value from it must not be shown as
+  attested.
 - `okf_bind(contract, params)` — expands the contract with a set of parameter
   values and returns the canonical artifact plus its hash. **This is the
   keystone.** Attestation compares the artifact that ran against the contract
@@ -59,6 +63,6 @@ steps instead of one silent one — which is the point.
 See [trust & lifecycle](trust.md) for the doc-level families, and
 [determinism](determinism.md) for why none of this consults a model.
 
-[^okf-spec-s10]: OKF v0.2, section 10
+[^okf-spec-s10]: OKF v0.3, section 10
 [^bind-r]: okf_computations / okf_bind / okf_canonicalize (R)
 [^fixture]: The conformance fixture for attested computations

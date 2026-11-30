@@ -26,7 +26,10 @@ State state_from(const Bundle& b, const std::vector<Link>& lk) {
     }
     for (const Link& l : lk) {
         if (l.resolved) s.edges.insert({l.src_path, l.dst_path.value_or("")});
-        else s.broken.insert({l.src_path, l.dst_raw});
+        // Broken means the target names nothing. A reference to a real file,
+        // to a directory or to a scope descriptor does not resolve to a
+        // concept, and is not broken either.
+        if (l.target == "missing") s.broken.insert({l.src_path, l.dst_raw});
     }
     return s;
 }

@@ -41,7 +41,8 @@ pub use ignore::{is_ignored, IGNORE_FILE};
 pub use ingest::{ingest, ingest_bundle};
 pub use links::{extract_links, extract_wikilinks, links, resolve_link, resolve_wiki, wiki_index};
 pub use model::{
-    Bundle, Concept, Finding, Ingested, Link, OkfError, Severity, SourceKind, Summary, RESERVED,
+    root_fallback, Bundle, Concept, Finding, Ingested, Link, OkfError, Severity, SourceKind,
+    Summary, RESERVED,
 };
 pub use parse::{content_hash, parse_text, Parsed};
 pub use read::read_bundle;

@@ -2,6 +2,15 @@ function b = read_bundle(root, source_kind)
 %READ_BUNDLE Read an OKF bundle directory -- mirrors py read_bundle.
 %   Hidden directories skipped; only *.md files not starting with '.';
 %   concepts sorted by bundle-relative forward-slash path (byte order).
+%
+%   Concept discovery is SPEC 3.2: a .md file with no frontmatter, or with no
+%   non-empty `type`, is not a concept. It is left out of b.concepts, listed
+%   in b.not_concepts, and stays in b.files, so a link to it still resolves
+%   (as a non-concept file). Its own links are not read.
+%
+%   Fields beyond the concepts: known (concept paths), files (every non-dot
+%   file), dirs (every directory that holds a file), ignored (.okfignore),
+%   not_concepts, okf_version, root_fallback (see okf.root_fallback).
 if nargin < 2
     source_kind = 'dir';
 end
@@ -42,23 +51,42 @@ concepts = struct('path', {}, 'reserved', {}, 'type', {}, 'title', {}, ...
                   'description', {}, 'resource', {}, 'tags', {}, 'timestamp', {}, ...
                   'body', {}, 'frontmatter', {}, 'parse_error', {}, ...
                   'links_raw', {}, 'wikilinks_raw', {}, 'content_hash', {});
+not_concepts = {};
 for i = 1:numel(files)
     fid = fopen(files{i}, 'rb');
     bytes = fread(fid, Inf, '*uint8')';
     fclose(fid);
-    txt = native2unicode(bytes, 'UTF-8');
+    % One file that is not valid UTF-8 must not stop the read of a whole
+    % bundle: its bad bytes become U+FFFD and it is read like any other.
+    txt = native2unicode(okf.internal.utf8_lossy(bytes), 'UTF-8');
     p = okf.parse_text(txt);
 
-    c = struct();
-    c.path = rels{i};
     slash = find(rels{i} == '/', 1, 'last');
     if isempty(slash)
         base = rels{i};
     else
         base = rels{i}(slash + 1:end);
     end
-    c.reserved = any(strcmp(base, reserved_names));
-    c.type = meta_scalar(p.meta, 'type');
+    reserved = any(strcmp(base, reserved_names));
+    % A list or a mapping counts as absent, and so does a value that is empty
+    % once its whitespace is trimmed.
+    typ = meta_scalar(p.meta, 'type');
+    if isempty(strtrim(typ))
+        typ = '';
+    end
+    % SPEC 3.2: no frontmatter, or no non-empty `type` -> not a concept. A
+    % block that is present but does not parse is a different thing: that is
+    % a conformance error (SPEC 11.1) and stays in, carrying its error.
+    if ~reserved && isempty(typ) && ...
+            (isempty(p.err) || strcmp(p.err, 'no_frontmatter'))
+        not_concepts{end + 1} = rels{i}; %#ok<AGROW>
+        continue;
+    end
+
+    c = struct();
+    c.path = rels{i};
+    c.reserved = reserved;
+    c.type = typ;
     c.title = meta_scalar(p.meta, 'title');
     c.description = meta_scalar(p.meta, 'description');
     c.resource = meta_scalar(p.meta, 'resource');
@@ -86,7 +114,10 @@ b.bundle_id = okf.content_hash(root_str);
 b.root = root_str;
 b.source_kind = source_kind;
 b.concepts = concepts;
-b.known = rels;
+b.known = cell(1, numel(concepts));
+for i = 1:numel(concepts)
+    b.known{i} = concepts(i).path;
+end
 % Every file in the tree, not only concepts: SPEC 6.2 path-valued fields and
 % SPEC 6.3 references/ point at non-markdown artifacts (an attester .py, a
 % computation .sql). Those are real targets, not broken links.
@@ -99,6 +130,23 @@ end
 % pattern cannot quietly shrink a bundle: an ignored file produces no findings
 % at all, which is indistinguishable from a clean one unless something counts it.
 b.ignored = ignored;
+% .md files that are not concepts under SPEC 3.2. In byte order already: they
+% are taken in the order of the sorted relative paths.
+b.not_concepts = not_concepts;
+% Every directory that holds a file, at any depth: a/b/c.md contributes 'a'
+% and 'a/b'. A link to one is valid (SPEC 6.1).
+dirs = {};
+for i = 1:numel(b.files)
+    parts = strsplit(b.files{i}, '/', 'CollapseDelimiters', false);
+    for k = 1:numel(parts) - 1
+        dirs{end + 1} = strjoin(parts(1:k), '/'); %#ok<AGROW>
+    end
+end
+if ~isempty(dirs)
+    dirs = unique(dirs);
+    dirs = dirs(:)';
+end
+b.dirs = dirs;
 b.okf_version = '';
 for i = 1:numel(concepts)
     if strcmp(concepts(i).path, 'index.md')
@@ -109,6 +157,10 @@ for i = 1:numel(concepts)
         break;
     end
 end
+% Derived from okf_version at read time. okf.links and okf.validate recompute
+% it from okf_version, so a caller who changes the version need not keep the
+% two in step.
+b.root_fallback = okf.root_fallback(b.okf_version);
 end
 
 function [files, all_files] = walk_md(d, files, all_files)

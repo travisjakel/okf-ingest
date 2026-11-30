@@ -59,9 +59,12 @@ fn state_from(b: &Bundle, lk: &[crate::model::Link]) -> State {
         .filter(|l| l.resolved)
         .map(|l| (l.src_path.clone(), l.dst_path.clone().unwrap_or_default()))
         .collect();
+    // Broken means the target names nothing. A reference to a real file, to a
+    // directory or to a scope descriptor does not resolve to a concept, and is
+    // not broken either.
     let broken = lk
         .iter()
-        .filter(|l| !l.resolved)
+        .filter(|l| l.target == "missing")
         .map(|l| (l.src_path.clone(), l.dst_raw.clone()))
         .collect();
     State {

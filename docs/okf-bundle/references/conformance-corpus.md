@@ -1,9 +1,8 @@
 ---
 type: Reference
 title: "The conformance corpus"
-description: "Nine bundles, ten expected-output fixtures and five checkers — one per binding. It locks a defect out; it does not find one."
-timestamp: 2026-09-17T00:00:00Z
-generated: { by: hand, at: 2026-09-17T00:00:00Z }
+description: "Twelve bundles, fourteen expected-output fixtures and five checkers — one per binding. It locks a defect out; it does not find one."
+generated: { by: "team:okf-ingest", at: "2026-11-30T00:00:00Z" }
 status: stable
 resource: https://github.com/travisjakel/okf-ingest/tree/main/conformance
 tags: [okf, reference]
@@ -13,7 +12,7 @@ tags: [okf, reference]
 
 Lives at `conformance` in the okf-ingest repository, outside this bundle.
 
-Nine bundles, ten expected-output fixtures and five checkers — one per binding. It locks a defect out; it does not find one.
+Twelve bundles, fourteen expected-output fixtures and five checkers — one per binding. It locks a defect out; it does not find one.
 
 Cited from elsewhere in the bundle through this page rather than by a relative
 path, per [the references convention](index.md).

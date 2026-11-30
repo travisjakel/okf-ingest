@@ -4,17 +4,17 @@ type: software
 title: "okf-ingest: deterministic ingestion tooling for Open Knowledge Format (OKF) bundles"
 abstract: >-
   Reads, validates and loads Open Knowledge Format (OKF) bundles into a
-  portable DuckDB catalog, builds the concept graph, and derives the OKF v0.2
+  portable DuckDB catalog, builds the concept graph, and derives the OKF v0.3
   trust, lifecycle and attested-computation semantics. R and Python carry the
   full surface; Rust, C++ and MATLAB implement the core, held byte-identical
   across all five by a shared conformance corpus.
 authors:
   - family-names: Jakel
     given-names: Travis S.
-version: 0.13.1
+version: 0.14.0
 license: Apache-2.0
 repository-code: "https://github.com/travisjakel/okf-ingest"
-url: "https://travisjakel.github.io/okf-blog/"
+url: "https://travisjakel.github.io/blog/"
 keywords:
   - open-knowledge-format
   - okf
@@ -25,7 +25,7 @@ keywords:
 references:
   - type: standard
     title: "Open Knowledge Format (OKF) specification"
-    version: "0.2"
+    version: "0.3"
     authors:
-      - name: Google Cloud
-    url: "https://github.com/GoogleCloudPlatform/open-knowledge-format"
+      - name: Open Knowledge Format contributors
+    url: "https://github.com/open-knowledge-format/open-knowledge-format"

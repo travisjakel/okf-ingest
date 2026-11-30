@@ -13,7 +13,8 @@ okf_context(
   include_index = TRUE,
   rank = c("bfs", "ppr"),
   query = NULL,
-  now = NULL
+  now = NULL,
+  current_only = FALSE
 )
 }
 \arguments{
@@ -43,10 +44,19 @@ whose SPEC 5.5 `stale_after` has passed carries a staleness note. Lifecycle
 state is annotated, never used to demote or drop a concept: SPEC 11 asks a
 consumer to surface it, and a deprecated concept is still a real link
 target.}
+
+\item{current_only}{Apply the SPEC 5.4 filter to current knowledge: a
+concept that is deprecated, or whose `status` is outside the vocabulary, is
+left out, and a deprecated concept that names a replacement with
+`superseded_by` is swapped for it in place. Off by default: a deprecated
+concept is still a real link target, and a bundle whose producer writes its
+own status vocabulary would otherwise lose every page. The result then
+lists what was `replaced` and `excluded`, so the filter is never silent.}
 }
 \value{
 A list with `text` (the markdown blob), `included`/`omitted` concept
-  paths, `est_tokens`, and (for `query`) the `seeds` used.
+  paths, `est_tokens`, (for `query`) the `seeds` used, and (for
+  `current_only`) `replaced` and `excluded`.
 }
 \description{
 This is the OKF / "LLM wiki" consume primitive (Karpathy): hand the agent

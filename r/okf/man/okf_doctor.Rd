@@ -22,8 +22,9 @@ A list with `score`, `n_concepts`, `n_healthy`, `n_error`, `n_warn`,
   path/severity/rule/message; severity is `error`, `warn`, or `info`).
 }
 \description{
-Combines the validation findings already stored in the catalog (missing type,
-broken links, orphans, non-ISO timestamps, ...) with maintenance checks:
+Combines the validation findings already stored in the catalog (conformance
+errors, files that are not concepts, broken links, orphans, ...) with
+maintenance checks:
 duplicate titles; duplicate identity (the same normalized id/alias claimed
 by more than one concept -- breaks by-name/wikilink resolution); hub
 concentration (info severity: pages whose outbound links mostly point at

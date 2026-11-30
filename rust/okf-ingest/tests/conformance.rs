@@ -2,12 +2,78 @@
 //! Mirrors conformance/check_py.py — collects every failure, then asserts.
 //! Run: cargo test --test conformance
 
+use std::collections::BTreeMap;
 use std::fmt::Debug;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use okf_ingest::{diff, ingest, ppr, round_dec, seeds, DiffSide, PprOptions, Severity};
+use okf_ingest::{diff, ingest, ppr, round_dec, seeds, DiffSide, Ingested, PprOptions, Severity};
 use serde_json::Value;
+
+/// A JSON array of strings.
+fn str_list(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap().to_string())
+        .collect()
+}
+
+/// A JSON object of counts (`_note` keys are commentary, not data).
+fn count_map(v: &Value) -> BTreeMap<String, u64> {
+    v.as_object()
+        .unwrap()
+        .iter()
+        .filter(|(k, _)| !k.starts_with('_'))
+        .map(|(k, n)| (k.clone(), n.as_u64().unwrap()))
+        .collect()
+}
+
+/// How often each value occurs: the `GROUP BY` of the reference checker.
+fn tally<'a>(it: impl Iterator<Item = &'a str>) -> BTreeMap<String, u64> {
+    let mut m = BTreeMap::new();
+    for k in it {
+        *m.entry(k.to_string()).or_insert(0) += 1;
+    }
+    m
+}
+
+/// One field of the ingest summary by its name in `expected/*.json`. An
+/// unknown name comes back as a marker string, so a key added to an expected
+/// file fails here instead of passing unread.
+fn summary_value(ing: &Ingested, key: &str) -> Value {
+    let s = &ing.summary;
+    match key {
+        "okf_version" => ing
+            .bundle
+            .okf_version
+            .clone()
+            .map_or(Value::Null, Value::from),
+        "n_files" => Value::from(s.n_files as u64),
+        "n_concepts" => Value::from(s.n_concepts as u64),
+        "n_conformant" => Value::from(s.n_conformant as u64),
+        "conformant" => Value::from(s.conformant),
+        "errors" => Value::from(s.errors as u64),
+        "warnings" => Value::from(s.warnings as u64),
+        "links_total" => Value::from(s.links_total as u64),
+        "links_broken" => Value::from(s.links_broken as u64),
+        "not_concepts" => Value::from(s.not_concepts as u64),
+        other => Value::String(format!("<no summary field named {other}>")),
+    }
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dst = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &dst);
+        } else {
+            std::fs::copy(entry.path(), &dst).unwrap();
+        }
+    }
+}
 
 fn here() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance")
@@ -109,19 +175,58 @@ fn conformance() {
         ing2.summary.errors as u64,
         expn["validation"]["errors"].as_u64().unwrap(),
     );
-    for er in expn["validation"]["error_rules"].as_array().unwrap() {
-        let path = er["path"].as_str().unwrap();
-        let got_rule = ing2
-            .findings
-            .iter()
-            .find(|f| f.severity == Severity::Error && f.path == path)
-            .map(|f| f.rule.clone());
-        c.check(
-            &format!("negative.{path}"),
-            got_rule,
-            Some(er["rule"].as_str().unwrap().to_string()),
-        );
-    }
+    c.check(
+        "negative.n_concepts",
+        ing2.summary.n_concepts as u64,
+        expn["bundle"]["n_concepts"].as_u64().unwrap(),
+    );
+    c.check(
+        "negative.n_conformant",
+        ing2.summary.n_conformant as u64,
+        expn["bundle"]["n_conformant"].as_u64().unwrap(),
+    );
+    c.check(
+        "negative.not_concepts",
+        ing2.summary.not_concepts as u64,
+        expn["bundle"]["not_concepts"].as_u64().unwrap(),
+    );
+    // One file can break two rules (log.md does), so compare path|rule pairs.
+    let mut got_err: Vec<String> = ing2
+        .findings
+        .iter()
+        .filter(|f| f.severity == Severity::Error)
+        .map(|f| format!("{}|{}", f.path, f.rule))
+        .collect();
+    got_err.sort();
+    let mut want_err: Vec<String> = expn["validation"]["error_rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            format!(
+                "{}|{}",
+                e["path"].as_str().unwrap(),
+                e["rule"].as_str().unwrap()
+            )
+        })
+        .collect();
+    want_err.sort();
+    c.check("negative.error_rules", got_err, want_err);
+    c.check(
+        "negative.warn_rule_counts",
+        tally(
+            ing2.findings
+                .iter()
+                .filter(|f| f.severity == Severity::Warn)
+                .map(|f| f.rule.as_str()),
+        ),
+        count_map(&expn["validation"]["warn_rule_counts"]),
+    );
+    c.check(
+        "negative.not_concepts_list",
+        ing2.bundle.not_concepts.clone(),
+        str_list(&expn["not_concepts"]),
+    );
 
     // --- wikilinks ---
     let ingw = ingest(here.join("bundles/wikilinks").to_str().unwrap()).unwrap();
@@ -581,6 +686,13 @@ fn conformance() {
         ingi.summary.links_broken as u64,
         expi["bundle"]["links_broken"].as_u64().unwrap(),
     );
+    // Every ignored file carries no frontmatter, so each one a pattern failed
+    // to cover would be counted here (it is no longer an error: SPEC 3.2).
+    c.check(
+        "ign.not_concepts",
+        ingi.summary.not_concepts as u64,
+        expi["bundle"]["not_concepts"].as_u64().unwrap(),
+    );
     c.check(
         "ign.ignored",
         ingi.bundle.ignored.clone(),
@@ -645,6 +757,187 @@ fn conformance() {
         .collect();
     c.check("ign.info_rules", infos, want_infos);
 
+    // --- OKF v0.3: one fixture, one concept per rule that v0.3 changed. The
+    // core part only: the `r_python_only` block (catalog metadata, trust,
+    // computations, doctor, context, untyped = "keep") is the R and Python
+    // surface.
+    let ing3 = ingest(here.join("bundles/v03").to_str().unwrap()).unwrap();
+    let exv = load("expected/v03.json");
+    for (k, want) in exv["bundle"].as_object().unwrap() {
+        if k.starts_with('_') {
+            continue;
+        }
+        c.check(&format!("v03.{k}"), summary_value(&ing3, k), want.clone());
+    }
+    c.check(
+        "v03.root_fallback",
+        ing3.bundle.root_fallback(),
+        exv["root_fallback"].as_bool().unwrap(),
+    );
+    c.check(
+        "v03.not_concepts",
+        ing3.bundle.not_concepts.clone(),
+        str_list(&exv["not_concepts"]),
+    );
+    let mut got_c3: Vec<String> = ing3
+        .bundle
+        .concepts
+        .iter()
+        .filter(|x| !x.reserved)
+        .map(|x| x.path.clone())
+        .collect();
+    got_c3.sort();
+    c.check("v03.concepts", got_c3, str_list(&exv["concepts"]));
+    // Exact maps over ALL findings and ALL link rows: a rule, kind or target
+    // that the expected file does not name is a failure too.
+    let rc3 = tally(ing3.findings.iter().map(|f| f.rule.as_str()));
+    c.check(
+        "v03.rule_counts",
+        rc3.clone(),
+        count_map(&exv["validation"]["rule_counts"]),
+    );
+    for fr in str_list(&exv["validation"]["forbidden_rules"]) {
+        c.check(&format!("v03.no_{fr}"), rc3.contains_key(&fr), false);
+    }
+    c.check(
+        "v03.by_kind",
+        tally(ing3.links.iter().map(|l| l.kind.as_str())),
+        count_map(&exv["links"]["by_kind"]),
+    );
+    c.check(
+        "v03.by_target",
+        tally(ing3.links.iter().map(|l| l.target.as_str())),
+        count_map(&exv["links"]["by_target"]),
+    );
+    // src|raw -> dst_path. The row must exist AND map to the expected value:
+    // a null that is expected is a row that resolves to no concept, not a row
+    // that is absent.
+    let r3: BTreeMap<String, Option<String>> = ing3
+        .links
+        .iter()
+        .map(|l| (format!("{}|{}", l.src_path, l.dst_raw), l.dst_path.clone()))
+        .collect();
+    for (key, want) in exv["resolutions"].as_object().unwrap() {
+        if key.starts_with('_') {
+            continue;
+        }
+        c.check(&format!("v03.has[{key}]"), r3.contains_key(key), true);
+        c.check(
+            &format!("v03.{key}"),
+            r3.get(key).cloned().flatten(),
+            want.as_str().map(str::to_string),
+        );
+    }
+    for (src, n) in exv["link_rows_from"].as_object().unwrap() {
+        if src.starts_with('_') {
+            continue;
+        }
+        c.check(
+            &format!("v03.rows_from[{src}]"),
+            ing3.links.iter().filter(|l| &l.src_path == src).count() as u64,
+            n.as_u64().unwrap(),
+        );
+    }
+    for bad in str_list(&exv["must_not_extract"]) {
+        let present = ing3.links.iter().any(|l| l.dst_raw == bad);
+        c.check(&format!("v03.absent[{bad}]"), present, false);
+    }
+
+    // --- The root fallback is gated on the DECLARED version (SPEC 6.2, 12.1).
+    // The v02_attested bundle declares none, so its six bare root-relative
+    // paths resolve and are reported as path_root_relative. Declare 0.3 on a
+    // copy of the same files and every one of them is a broken reference.
+    c.check("v02a.root_fallback", inga.bundle.root_fallback(), true);
+    {
+        let tmp = tempfile::tempdir().unwrap();
+        let cp = tmp.path().join("v02_attested");
+        copy_dir(&here.join("bundles/v02_attested"), &cp);
+        let ix = cp.join("index.md");
+        let tx = std::fs::read_to_string(&ix).unwrap();
+        c.check(
+            "fallback_gate.fixture_declares_no_version",
+            tx.starts_with("---"),
+            false,
+        );
+        std::fs::write(&ix, format!("---\nokf_version: \"0.3\"\n---\n\n{tx}")).unwrap();
+        let ingg = ingest(cp.to_str().unwrap()).unwrap();
+        c.check(
+            "fallback_gate.root_fallback",
+            ingg.bundle.root_fallback(),
+            false,
+        );
+        let rcg = tally(ingg.findings.iter().map(|f| f.rule.as_str()));
+        let exp_rc = &expa["validation"]["rule_counts"];
+        c.check(
+            "fallback_gate.path_root_relative",
+            rcg.get("path_root_relative").copied().unwrap_or(0),
+            0,
+        );
+        c.check(
+            "fallback_gate.broken_reference",
+            rcg.get("broken_reference").copied().unwrap_or(0),
+            exp_rc["broken_reference"].as_u64().unwrap()
+                + exp_rc["path_root_relative"].as_u64().unwrap(),
+        );
+    }
+
     assert!(c.fails.is_empty(), "FAIL\n  {}", c.fails.join("\n  "));
     println!("PASS — Rust binding conformant on all fixtures");
+}
+
+/// Cross-binding aid, not a gate: writes every link row and every finding of
+/// one bundle as sorted JSON, to compare with another binding's rows.
+///
+/// Run: `OKF_DUMP_BUNDLE=<dir> OKF_DUMP_OUT=<file> cargo test --test
+/// conformance dump_rows -- --ignored`. Without `OKF_DUMP_BUNDLE` it reads the
+/// v03 fixture; without `OKF_DUMP_OUT` it prints.
+#[test]
+#[ignore = "a dump for cross-binding comparison, not an assertion"]
+fn dump_rows() {
+    let dir = std::env::var("OKF_DUMP_BUNDLE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| here().join("bundles/v03"));
+    let ing = ingest(dir.to_str().unwrap()).unwrap();
+    let mut links: Vec<Value> = ing
+        .links
+        .iter()
+        .map(|l| serde_json::json!([l.src_path, l.dst_raw, l.dst_path, l.kind, l.target]))
+        .collect();
+    links.sort_by_key(|v| v.to_string());
+    let mut findings: Vec<Value> = ing
+        .findings
+        .iter()
+        .map(|f| serde_json::json!([f.path, f.severity.as_str(), f.rule]))
+        .collect();
+    findings.sort_by_key(|v| v.to_string());
+    let concepts: Vec<Value> = ing
+        .bundle
+        .concepts
+        .iter()
+        .map(|x| {
+            serde_json::json!([
+                x.path,
+                x.reserved,
+                x.kind,
+                x.title,
+                x.timestamp,
+                x.parse_error,
+                x.content_hash
+            ])
+        })
+        .collect();
+    let doc = serde_json::json!({
+        "links": links,
+        "findings": findings,
+        "not_concepts": ing.bundle.not_concepts,
+        "dirs": ing.bundle.dirs,
+        "concepts": concepts,
+        "root_fallback": ing.bundle.root_fallback(),
+        "okf_version": ing.bundle.okf_version,
+    });
+    let text = serde_json::to_string_pretty(&doc).unwrap();
+    match std::env::var("OKF_DUMP_OUT") {
+        Ok(out) => std::fs::write(out, text).unwrap(),
+        Err(_) => println!("{text}"),
+    }
 }

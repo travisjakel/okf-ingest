@@ -1,3 +1,89 @@
+# okf 0.14.0
+
+OKF **v0.3**. The specification moved to
+<https://github.com/open-knowledge-format/open-knowledge-format> (the
+`GoogleCloudPlatform` repository is deprecated and stays at v0.2) and changed
+how an existing bundle reads in two places. Both are the specification's own
+breaking changes.
+
+## Changes to how an existing bundle reads
+
+* **Trust tier counts only current verification events** (SPEC 5.3). An event
+  is current when its `at` is at or after `generated.at`. A human review of an
+  earlier text no longer makes a concept `human-reviewed`. The tier can only go
+  down. `okf_trust()` gains `n_current`; `n_verified` now counts valid events
+  (both `by` and a parseable `at`).
+* **A path field without a leading `/` resolves from its own file** (SPEC 6).
+  The old root reading is kept as a fallback only for a bundle that declares
+  `okf_version` 0.2 or earlier, or no version (`rd$root_fallback`), and is
+  still reported as `path_root_relative`. In a bundle that declares 0.3 such a
+  path is a `broken_reference`. `okf_resolve_path()` gains `fallback` and
+  `dirs`.
+* **A `.md` file with no frontmatter or no `type` is not a concept** (SPEC
+  3.2). It is skipped, stays in the file set, and is reported as the warning
+  `not_a_concept`; it is listed in `rd$not_concepts` and counted by
+  `okf validate`. The error `missing_type` no longer exists, and a file with no
+  frontmatter is no longer `frontmatter_unparseable`.
+* **Conformance errors are now the ones SPEC 11.1 names**:
+  `frontmatter_unparseable` (a block that is present and is not a YAML
+  mapping), `duplicate_key` (new: a repeated key at any level), and the
+  reserved-file rules `index_frontmatter`, `log_frontmatter` and
+  `log_heading_not_date` (new). A bundle whose `log.md` or sub-directory
+  `index.md` carries frontmatter was conformant before and is not now.
+* **An unknown `status` means not current** (SPEC 5.4). `okf_trust()` gains
+  `is_current`, `superseded_by` and `stale_after_malformed`. A `stale_after`
+  that does not parse now counts as stale, never as fresh (SPEC 5.5).
+
+## New
+
+* Graph edges: `superseded_by` (a new path field) and reference-style markdown
+  links. Link targets are percent-decoded. A link to a directory is
+  `target = "dir"`, not a broken link; a bare `#fragment` and a target that
+  leaves the bundle root produce no row.
+* `okf_context(current_only = TRUE)` and `okf_search(current_only = TRUE)`: the
+  SPEC 5.4 filter to current knowledge. A deprecated concept that names a
+  replacement with `superseded_by` is swapped for it; the result lists what was
+  `replaced` and `excluded`. Off by default.
+* `okf_read(untyped = "keep")`, also on `okf_ingest()`, `okf_diff()` and the
+  CLI as `--untyped keep`: reads a file with no `type` as a concept anyway
+  (`untyped_concept`). An extension, for a notes vault or any directory of
+  markdown that was never written as OKF.
+* Bundle metadata (SPEC 8.1): `title`, `description` and `license` from the
+  root `index.md`, on the bundle and in three new `okf_bundle` columns. An
+  older catalog gains the columns on the next ingest.
+* `okf_computations()` gains `attestable`, and finds the inline computation by
+  the SPEC 10.3 rule: the first fenced block of the `Computation` section, at
+  any heading level.
+* `okf_doctor()` rules: `verified_event_incomplete`, `verification_not_current`
+  (info), `actor_not_spec_form`, `superseded_by_not_deprecated`,
+  `stale_after_malformed`. `timestamp_not_instant` no longer names a date-only
+  value, which v0.3 makes a valid timestamp.
+* `.okfstatus` (from the unreleased 0.13.2): a file at the bundle root that
+  maps a producer's own status words onto `draft` / `stable` / `deprecated`.
+
+## Fixes
+
+* A UTF-8 byte order mark before the opening `---` no longer hides the
+  frontmatter.
+* A file that is not valid UTF-8 is read with each bad byte replaced by U+FFFD,
+  as the other bindings do, so its `content_hash` matches theirs.
+* Frontmatter that is a YAML sequence or scalar is `frontmatter_unparseable`
+  instead of a hard error from `$` on an atomic vector.
+* Frontmatter keys are read with `[[`, not `$`. `$` partial-matches list names,
+  so a key such as `type_hint` with no `type` read as a type.
+* `okf_diff()`: "broken" now means the target names nothing. A reference to a
+  real file, a directory or a scope descriptor was counted as broken.
+* `okf_doctor_fix()` no longer considers a link to a real file or directory
+  for repair.
+
+## Verification
+
+The expected values of the new `v03` fixture and the extended `negative`
+fixture were compared with the specification repository's own `validate.py`
+and `scan.py` before they were locked, and the R and Python checkers were
+mutation-tested against fifteen corrupted expectations. All five bindings
+(R, Python, Rust, C++, MATLAB) implement the core changes.
+
 # okf 0.13.1
 
 * **A date-only `stale_after` now goes stale.** Upstream PR #6 (2026-08-21)

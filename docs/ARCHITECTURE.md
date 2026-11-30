@@ -113,8 +113,17 @@ R; the `okf-ingest[html]` extra in Python). Link resolution reuses
   structure, not raw JSON bytes. So catalogs match on every column except the
   raw `frontmatter` text.
 - **`n_concepts`** counts non-reserved concept documents; `index.md`/`log.md`
-  are catalogued (`reserved = true`) but not counted as concepts (OKF: "all
-  other `.md` files are concept documents").
+  are catalogued (`reserved = true`) but not counted as concepts. Since OKF
+  v0.3 (SPEC 3.2) a `.md` file with no frontmatter or no `type` is not a
+  concept either: it has no row in `okf_concept`, it is named once in
+  `okf_validation` as `not_a_concept`, and it stays in the bundle's file set
+  so a link to it resolves. `n_files` counts the concept and reserved rows, so
+  such files are not in it.
+- **Version-gated behaviour (OKF v0.3)**: exactly one rule depends on the
+  bundle's declared `okf_version` -- the root fallback for a bare path field
+  (SPEC 6.2, 12.1). It is computed once per bundle (`root_fallback`) and read
+  by link resolution and by `validate`. Everything else in v0.3 applies to
+  every bundle.
 - **`timestamp` semantics (OKF v0.2)**: the concept `timestamp` field — and
   the catalog column of the same name — resolves as *frontmatter `timestamp`,
   falling back to `generated.at`* (the v0.2 §13 fallback). Implemented at the

@@ -6,7 +6,8 @@
     "conformant": true,
     "errors": 0,
     "links_total": 6,
-    "links_broken": 0
+    "links_broken": 0,
+    "not_concepts": 0
   },
   "_note": "The `.okfignore` convention. SPEC 3.1 reserves exactly two filenames and then says 'All other .md files are concept documents', so a bundle has no way to declare that its README, its schema.md or a vendored deployment doc was never a concept -- every one of them fails the hard `type:` rule, and a conformant bundle is unreachable for any repository that is also a repository. The alternative 'fix' is to put `type: Doc` on a README, which is a lie told to a validator. Each of the seven files in `ignored` carries NO frontmatter at all, so each would be a conformance ERROR if the rule covering it failed to match: `errors: 0` is what makes this fixture discriminating rather than merely consistent. An ignored file leaves the CONCEPT set and stays in the FILE set -- `files_contains` asserts README.md is still there and index.md's link to it is an `info` (non_concept_target, SPEC 6.2/6.3), NOT a broken link. `files_excludes` asserts the ignore file itself is never a bundle member; all five readers already skip dotfiles, so it is read explicitly by path.",
   "ignored": [
@@ -39,5 +40,6 @@
       "path": "index.md",
       "rule": "non_concept_target"
     }
-  ]
+  ],
+  "_v03_note": "Since 0.14.0 (OKF v0.3, SPEC 3.2) a file with no frontmatter is not an error: it is not a concept, one `not_a_concept` warning. So `errors: 0` no longer discriminates, and `not_concepts: 0` does the work it did: every ignored file carries no frontmatter, so each one a pattern failed to cover would be counted there. An ignored file is the producer saying so on purpose, and produces no finding at all."
 }

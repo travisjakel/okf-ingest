@@ -2,7 +2,7 @@
 % Please edit documentation in R/okf_trust.R
 \name{okf_trust}
 \alias{okf_trust}
-\title{Derive the OKF v0.2 trust and lifecycle state of every concept.}
+\title{Derive the OKF v0.3 trust and lifecycle state of every concept.}
 \usage{
 okf_trust(rd, now = NULL)
 }
@@ -15,13 +15,18 @@ time. Supply it to keep a report reproducible.}
 \value{
 A data.frame with one row per concept: `path`, `status` (`NA` when
   absent or outside the SPEC 5.4 vocabulary), `status_raw`, `stale_after`,
-  `is_stale`, `trust_tier`, `verified_at` (the latest), `verified_by`,
-  `generated_by`, `n_verified`.
+  `is_stale`, `trust_tier`, `verified_at` (the latest valid event),
+  `verified_by`, `generated_by`, `n_verified` (valid events), `is_current`
+  (the SPEC 5.4 filter to current knowledge: stable or draft, so neither
+  deprecated nor a status outside the vocabulary), `superseded_by`,
+  `stale_after_malformed` and `n_current` (events that count toward the tier).
 }
 \description{
-Trust tiers follow SPEC 5.3 exactly: no `verified` key is `unverified`,
-`verified` by non-`human:` actors only is `machine-confirmed`, and any
-`human:<id>` verifier is `human-reviewed`. Staleness follows SPEC 5.5: a
-concept is stale when `now >= stale_after`, an absolute instant, which keeps
-the decision a plain comparison with no reference to when it was read.
+Trust tiers follow SPEC 5.3: no *current* verification event is
+`unverified`, current events by non-`human:` actors only is
+`machine-confirmed`, and a current event by a `human:<id>` actor is
+`human-reviewed`. An event is current when it is at or after `generated.at`,
+so a review of an earlier text does not count. Staleness follows SPEC 5.5: a
+concept is stale when `now >= stale_after`, an absolute instant, and a
+`stale_after` that does not parse is never treated as fresh.
 }

@@ -2,8 +2,7 @@
 type: Attester
 title: Equality attester
 description: Re-derives the binding from the contract and the receipt's own parameters, then compares — provenance and fidelity, deterministically.
-timestamp: 2026-09-17T00:00:00Z
-generated: { by: hand, at: 2026-09-17T00:00:00Z }
+generated: { by: "team:okf-ingest", at: "2026-09-17T00:00:00Z" }
 status: stable
 tags: [okf, attested, attester]
 ---

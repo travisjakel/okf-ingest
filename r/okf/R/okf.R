@@ -1,7 +1,7 @@
 # ============================================================================
 # okf -- Open Knowledge Format ingestion (R reference binding)
 #
-# Reads an OKF v0.2 bundle (a directory of markdown files with YAML
+# Reads an OKF v0.3 bundle (a directory of markdown files with YAML
 # frontmatter), validates conformance permissively, builds the concept graph,
 # and loads everything into a portable DuckDB catalog (schema/catalog.sql).
 #
@@ -150,7 +150,8 @@ okf_ignored <- function(root) {
 OKF_SCHEMA <- "
 CREATE TABLE IF NOT EXISTS okf_bundle (bundle_id TEXT PRIMARY KEY, root TEXT,
   okf_version TEXT, source_kind TEXT, ingested_at TEXT, n_concepts INTEGER,
-  n_conformant INTEGER, conformant BOOLEAN);
+  n_conformant INTEGER, conformant BOOLEAN,
+  title TEXT, description TEXT, license TEXT);
 CREATE TABLE IF NOT EXISTS okf_concept (bundle_id TEXT, path TEXT, reserved BOOLEAN,
   type TEXT, title TEXT, description TEXT, resource TEXT, tags TEXT, timestamp TEXT,
   body TEXT, frontmatter TEXT, parse_error TEXT, content_hash TEXT,
@@ -176,10 +177,19 @@ CREATE TABLE IF NOT EXISTS okf_chunk (bundle_id TEXT, path TEXT, chunk_id INTEGE
 #' @param path Path to a markdown file.
 #' @return A list with `meta` (parsed frontmatter, or `NULL`), `body`, and
 #'   `err` (`NA` on success, else `"no_frontmatter"`, `"unclosed_frontmatter"`,
-#'   or `"yaml_parse_error"`).
+#'   `"duplicate_key"` or `"yaml_parse_error"`).
 #' @export
 okf_parse_file <- function(path) {
   raw <- readLines(path, warn = FALSE, encoding = "UTF-8")
+  # One file that is not valid UTF-8 must not stop the read of a whole bundle,
+  # and R's regex functions warn or fail on an invalid string. Each bad byte
+  # becomes U+FFFD, which is what the other bindings read too.
+  bad <- !validUTF8(raw)
+  if (any(bad)) raw[bad] <- iconv(raw[bad], "UTF-8", "UTF-8", sub = "\ufffd")
+  # A UTF-8 byte order mark is not content. Left in, it hides the opening
+  # `---`, so a file with real frontmatter reads as having none.
+  if (length(raw))
+    raw[1] <- tryCatch(sub("^\ufeff", "", raw[1]), error = function(e) raw[1])
   txt <- paste(raw, collapse = "\n")
   i <- 1L; while (i <= length(raw) && !nzchar(trimws(raw[i]))) i <- i + 1L
   if (i > length(raw) || !grepl("^---\\s*$", raw[i]))
@@ -188,11 +198,26 @@ okf_parse_file <- function(path) {
   open  <- fences[fences >= i][1]
   close <- fences[fences > open][1]
   if (is.na(close)) return(list(meta = NULL, body = txt, err = "unclosed_frontmatter"))
-  fm   <- paste(raw[(open + 1):(close - 1)], collapse = "\n")
+  fm   <- if (close - open > 1L) paste(raw[(open + 1):(close - 1)], collapse = "\n") else ""
   body <- if (close < length(raw)) paste(raw[(close + 1):length(raw)], collapse = "\n") else ""
+  # SPEC 4: "Producers MUST NOT write duplicate keys. Consumers MAY reject".
+  # R's yaml raises on one, PyYAML keeps the last value, rapidyaml keeps both:
+  # rejecting is the only reading five parsers can share.
+  err <- NA_character_
   meta <- tryCatch(yaml::yaml.load(fm, handlers = OKF_YAML_HANDLERS),
-                   error = function(e) NULL)
-  if (is.null(meta)) return(list(meta = NULL, body = body, err = "yaml_parse_error"))
+                   error = function(e) {
+                     err <<- if (grepl("Duplicate map key", conditionMessage(e), fixed = TRUE))
+                       "duplicate_key" else "yaml_parse_error"
+                     NULL
+                   })
+  if (!is.na(err)) return(list(meta = NULL, body = body, err = err))
+  # An empty block (an opening `---` directly followed by the closing one) is an
+  # empty mapping: no type, so not a concept, and no error.
+  if (is.null(meta)) meta <- structure(list(), names = character(0))
+  # SPEC 11.1: the block has to be a MAPPING. A sequence or a bare scalar parses
+  # as YAML and is still not frontmatter.
+  if (!is.list(meta) || (length(meta) && is.null(names(meta))))
+    return(list(meta = NULL, body = body, err = "yaml_parse_error"))
   list(meta = meta, body = body, err = NA_character_)
 }
 
@@ -232,16 +257,47 @@ OKF_YAML_HANDLERS <- list(
   }
 )
 
-#' Extract markdown link targets from a concept body (OKF cross-links, sec. 4).
+# Lowercase A-Z only. Unicode case folding differs between the five bindings'
+# standard libraries; ASCII folding is the part they share.
+.okf_ascii_lower <- function(x) chartr("ABCDEFGHIJKLMNOPQRSTUVWXYZ",
+                                       "abcdefghijklmnopqrstuvwxyz", x)
+.okf_label <- function(x)
+  .okf_ascii_lower(trimws(gsub("[ \t\n]+", " ", x), whitespace = "[ ]"))
+
+#' Extract markdown link targets from a concept body (SPEC 6.1).
+#'
+#' Fenced code is masked first. Inline `[text](target)` links come first, in
+#' document order, then reference-style links in definition order. A
+#' reference-style link is counted once per *definition* that the body uses,
+#' not once per use: `[text][label]`, `[label][]` and `[label]` all point at
+#' the one `[label]: target` line. A definition is used when `[label]` occurs
+#' anywhere outside the definition lines, labels compared case-insensitively
+#' (ASCII) with whitespace collapsed. The first definition of a label wins. A
+#' label that starts with `^` is a footnote, not a link.
 #'
 #' @param body Concept body text.
 #' @return Character vector of raw link targets (as written).
 #' @export
 okf_extract_links <- function(body) {
   body <- .okf_mask_fences(body)
+  if (!length(body) || is.na(body) || !nzchar(body)) return(character(0))
   regs <- regmatches(body, gregexpr("\\]\\(\\s*([^)\\s]+)", body, perl = TRUE))[[1]]
-  if (!length(regs)) return(character(0))
-  sub("^\\]\\(\\s*", "", regs)
+  out <- if (length(regs)) sub("^\\]\\(\\s*", "", regs) else character(0)
+  lines <- strsplit(body, "\n", fixed = TRUE)[[1]]
+  if (!length(lines) || !any(grepl("]:", lines, fixed = TRUE))) return(out)
+  m <- regmatches(lines, regexec("^ {0,3}\\[([^\\]^][^\\]]*)\\]:[ \\t]*<?([^\\s<>]+)>?",
+                                 lines, perl = TRUE))
+  isdef <- lengths(m) == 3L
+  if (!any(isdef)) return(out)
+  labs <- character(0); tgts <- character(0)
+  for (k in which(isdef)) {
+    lab <- .okf_label(m[[k]][2])
+    if (!nzchar(lab) || lab %in% labs) next          # the first definition wins
+    labs <- c(labs, lab); tgts <- c(tgts, m[[k]][3])
+  }
+  hay <- .okf_ascii_lower(gsub("[ \t\n]+", " ", paste(lines[!isdef], collapse = "\n")))
+  used <- vapply(labs, function(l) grepl(paste0("[", l, "]"), hay, fixed = TRUE), logical(1))
+  c(out, tgts[used])
 }
 
 # Blank out fenced code blocks before extracting references.
@@ -302,15 +358,88 @@ okf_extract_wikilinks <- function(body) {
   unname(vapply(inner, function(s) trimws(strsplit(s, "|", fixed = TRUE)[[1]][1]), ""))
 }
 
+# Normalise a bundle-relative path. Returns NA when `..` climbs out of the
+# bundle root: SPEC 6 calls such a target external, and a consumer must not
+# read it from the local file system.
 .okf_norm <- function(p) {
   parts <- strsplit(gsub("\\\\", "/", p), "/", fixed = TRUE)[[1]]
   out <- character(0)
   for (s in parts) {
     if (s == "" || s == ".") next
-    if (s == "..") { if (length(out)) out <- out[-length(out)]; next }
+    if (s == "..") {
+      if (!length(out)) return(NA_character_)
+      out <- out[-length(out)]; next
+    }
     out <- c(out, s)
   }
   paste(out, collapse = "/")
+}
+
+# Percent-decode a URI reference (SPEC 6: targets are RFC 3986 references, so
+# `my%20concept.md` names the file `my concept.md`). The decoded bytes are read
+# as UTF-8; a `%` not followed by two hex digits is left as written.
+.okf_unquote <- function(t) {
+  if (is.na(t) || !grepl("%", t, fixed = TRUE)) return(t)
+  b <- as.integer(charToRaw(enc2utf8(t)))
+  hex <- function(v) (v >= 48L & v <= 57L) | (v >= 65L & v <= 70L) | (v >= 97L & v <= 102L)
+  val <- function(v) if (v <= 57L) v - 48L else if (v <= 70L) v - 55L else v - 87L
+  out <- integer(0); i <- 1L; n <- length(b)
+  while (i <= n) {
+    if (b[i] == 37L && i + 2L <= n && hex(b[i + 1L]) && hex(b[i + 2L])) {
+      out <- c(out, val(b[i + 1L]) * 16L + val(b[i + 2L])); i <- i + 3L
+    } else { out <- c(out, b[i]); i <- i + 1L }
+  }
+  if (any(out == 0L)) return(t)                      # %00 cannot be part of a path
+  x <- rawToChar(as.raw(out)); Encoding(x) <- "UTF-8"
+  x
+}
+
+# Where a link target or a path field value points, by the one rule of SPEC 6:
+# a leading `/` resolves from the bundle root, anything else from the directory
+# of the file that contains it. `state` is "self" for a bare `#fragment`,
+# "external" when the value leaves the bundle root, otherwise "path" with the
+# normalised bundle-relative path ("" is the bundle root itself).
+.okf_target_path <- function(raw, src_rel) {
+  t <- .okf_unquote(sub("#.*$", "", raw))
+  if (!nzchar(t)) return(list(path = NA_character_, state = "self"))
+  cand <- if (startsWith(t, "/")) substring(t, 2L)
+          else { d <- dirname(src_rel); if (d == ".") t else paste0(d, "/", t) }
+  p <- .okf_norm(cand)
+  if (is.na(p)) return(list(path = NA_character_, state = "external"))
+  list(path = p, state = "path")
+}
+
+.okf_classify <- function(path, known, files, dirs) {
+  if (path %in% known) "concept"
+  else if (path %in% files) "file"
+  else if (!nzchar(path) || path %in% dirs) "dir"
+  else "missing"
+}
+
+# Every directory that holds a file. A link to one is valid (SPEC 6.1).
+.okf_dirs <- function(files) {
+  d <- unique(dirname(files)); d <- d[d != "."]
+  out <- character(0)
+  while (length(d)) { out <- c(out, d); d <- unique(dirname(d)); d <- d[d != "." & !(d %in% out)] }
+  unique(out)
+}
+
+# SPEC 6.2 / 12.1: a bundle that declares `okf_version` 0.2 or earlier, or no
+# version, may have a bare path field resolved from the bundle root. A bundle
+# that declares 0.3 or later may not. Reads the leading `<major>` or
+# `<major>.<minor>` digits, so `0.3.1` and `1.0-rc1` are 0.3 and 1.0. A missing
+# minor counts as 0. A value that does not start with a digit counts as
+# undeclared.
+.okf_root_fallback <- function(v) {
+  if (is.null(v) || length(v) != 1L || is.na(v)) return(TRUE)
+  m <- regmatches(trimws(as.character(v)),
+                  regexec("^([0-9]+)(?:\\.([0-9]+))?", trimws(as.character(v)), perl = TRUE))[[1]]
+  if (!length(m)) return(TRUE)
+  mj <- as.numeric(m[2]); mn <- if (nzchar(m[3])) as.numeric(m[3]) else 0
+  mj == 0 && mn <= 2
+}
+.okf_fb <- function(rd) {
+  if (is.null(rd$root_fallback)) .okf_root_fallback(rd$okf_version) else isTRUE(rd$root_fallback)
 }
 
 #' Resolve a markdown link target to a bundle-relative concept path.
@@ -321,21 +450,20 @@ okf_extract_wikilinks <- function(body) {
 #' @return The resolved bundle-relative path, or `NA` if it does not resolve.
 #' @export
 okf_resolve_link <- function(raw, src_rel, known) {
-  t <- sub("#.*$", "", raw)
-  if (startsWith(t, "/")) cand <- sub("^/", "", t)
-  else { d <- dirname(src_rel); cand <- if (d == ".") t else file.path(d, t) }
-  cand <- .okf_norm(cand)
-  if (cand %in% known) cand else NA_character_
+  tp <- .okf_target_path(raw, src_rel)
+  if (tp$state == "path" && tp$path %in% known) tp$path else NA_character_
 }
 
-# SPEC 5: "Every timestamp-valued key in OKF is an ISO 8601 datetime with an
-# explicit UTC offset". Upstream made this literal on 2026-08-21 and the
-# reference bundles now emit "+00:00", so requiring a trailing "Z" rejected 44
-# of 44 conformant concepts. A bare local datetime still fails: the explicit
-# offset is the point of the rule.
+# SPEC 5: a timestamp is an RFC 3339 date-time with an explicit offset, or a
+# date (v0.3), which means the start of that day in UTC. A bare local datetime
+# still fails: the explicit offset is the point of the rule.
 .okf_is_iso8601 <- function(x) grepl("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:?\\d{2})$", x)
+.okf_ts_ok <- function(x) .okf_is_iso8601(x) | grepl("^\\d{4}-\\d{2}-\\d{2}$", x)
 
-.is_external <- function(raw) grepl("^[a-zA-Z][a-zA-Z0-9+.-]*:", sub("#.*$", "", raw))
+.is_external <- function(raw) {
+  t <- sub("#.*$", "", raw)
+  grepl("^[a-zA-Z][a-zA-Z0-9+.-]*:", t) || startsWith(t, "//")
+}
 
 # Name index for wikilink resolution: lowercased id / alias / title / filename-
 # stem -> path. Keys that map to more than one concept are AMBIGUOUS and dropped
@@ -376,22 +504,39 @@ okf_resolve_link <- function(raw, src_rel, known) {
 
 #' Read an OKF bundle from a directory into an in-memory representation.
 #'
+#' A `.md` file is a concept when it is not reserved (`index.md`, `log.md`), is
+#' not excluded by `.okfignore`, and has frontmatter with a non-empty `type`
+#' (SPEC 3.2). A file with no frontmatter or no `type` is skipped: it stays in
+#' the file set, so a link to it still resolves, and it is reported as
+#' `not_a_concept`, never as an error.
+#'
 #' @param root Path to the bundle directory.
 #' @param bundle_id Optional stable id; defaults to a hash of the root path.
 #' @param source_kind How the bundle was obtained (e.g. `"dir"`).
+#' @param untyped What to do with a `.md` file that has no frontmatter or no
+#'   non-empty `type`. `"skip"` (the default) is OKF: the file is not a concept.
+#'   `"keep"` reads it as a concept anyway, with no type -- an okf extension for
+#'   a notes vault or any directory of markdown that was never written as OKF,
+#'   where `"skip"` would leave nothing to read. Each kept file is reported as
+#'   `untyped_concept`.
 #' @return A list with `bundle_id`, `root`, `okf_version`, `source_kind`,
-#'   `concepts` (parsed per-file records), and `known` (all concept paths).
+#'   `concepts` (parsed per-file records), `known` (all concept paths), `files`
+#'   (every file in the tree), `dirs`, `ignored`, `not_concepts`, the SPEC 8.1
+#'   bundle metadata `title` / `description` / `license`, and `root_fallback`
+#'   (whether the declared version still allows the v0.2 path fallback).
 #' @export
-okf_read <- function(root, bundle_id = NULL, source_kind = "dir") {
+okf_read <- function(root, bundle_id = NULL, source_kind = "dir",
+                     untyped = c("skip", "keep")) {
+  untyped <- match.arg(untyped)
   root  <- normalizePath(root, winslash = "/", mustWork = TRUE)
   files <- list.files(root, pattern = "\\.md$", recursive = TRUE, full.names = TRUE)
   rel_of <- function(f) {
     f <- normalizePath(f, winslash = "/")
     sub("^/", "", substr(f, nchar(root) + 1L, nchar(f)))  # root is a clean prefix
   }
-  # Every file in the tree, not only concepts: SPEC 6.2 path-valued fields and
-  # SPEC 6.3 `references/` routinely point at non-markdown artifacts (an
-  # attester .py, a computation .sql). Those are real targets, not broken links.
+  # Every file in the tree, not only concepts: SPEC 6.2 path fields and SPEC 6.3
+  # `references/` routinely point at non-markdown artifacts (an attester .py, a
+  # computation .sql). Those are real targets, not broken links.
   all_files <- list.files(root, recursive = TRUE)
   # `.okfignore` drops files from the CONCEPT set only; they remain in
   # `all_files`, so a reference to one still resolves -- as a non-concept file.
@@ -406,34 +551,57 @@ okf_read <- function(root, bundle_id = NULL, source_kind = "dir") {
     ignored <- sort(rels[drop], method = "radix")
     files   <- files[!drop]
   }
-  concepts <- lapply(files, function(f) {
-    p <- okf_parse_file(f)
-    list(path = rel_of(f), reserved = basename(f) %in% OKF_RESERVED,
-         type = .s(p$meta$type), title = .s(p$meta$title),
-         description = .s(p$meta$description), resource = .s(p$meta$resource),
-         tags = p$meta$tags,
-         # OKF v0.2: `generated: {by, at}` replaces `timestamp`; consumers
-         # fall back to the legacy field when `generated` is absent (spec
-         # section 13). `$` on NULL is NULL-safe.
-         timestamp = .s(if (!is.null(p$meta$timestamp)) p$meta$timestamp
-                        else p$meta$generated$at),
-         body = p$body, frontmatter = p$meta, parse_error = p$err,
-         links_raw = okf_extract_links(p$body),
-         wikilinks_raw = okf_extract_wikilinks(p$body),
-         content_hash = digest::digest(p$body, algo = "sha1", serialize = FALSE))
-  })
+  concepts <- list(); not_concepts <- character(0)
+  for (f in files) {
+    p <- okf_parse_file(f); rel <- rel_of(f)
+    meta <- p$meta
+    reserved <- basename(f) %in% OKF_RESERVED
+    # `[[`, never `$`: `$` partial-matches list names, so a frontmatter with a
+    # key such as `type_hint` and no `type` would read as typed.
+    typ <- meta[["type"]]
+    typ <- if (is.null(typ) || is.list(typ) || length(typ) != 1L) NA_character_
+           else as.character(typ)
+    if (!is.na(typ) && !nzchar(trimws(typ))) typ <- NA_character_
+    # SPEC 3.2: no frontmatter, or no non-empty `type`, means not a concept. A
+    # block that is present but does not parse is a different thing: that is a
+    # conformance error (SPEC 11.1) and stays in, carrying its error.
+    if (!reserved && is.na(typ) && (is.na(p$err) || p$err == "no_frontmatter")) {
+      if (untyped == "skip") { not_concepts <- c(not_concepts, rel); next }
+      p$err <- NA_character_
+    }
+    # `generated: {by, at}` replaced `timestamp` in v0.2; a consumer falls back
+    # to the legacy field when `generated` is absent (SPEC Appendix B).
+    gen <- meta[["generated"]]
+    ts <- if (!is.null(meta[["timestamp"]])) meta[["timestamp"]]
+          else if (is.list(gen)) gen[["at"]] else NULL
+    concepts[[length(concepts) + 1L]] <- list(
+      path = rel, reserved = reserved, type = typ,
+      title = .s(meta[["title"]]), description = .s(meta[["description"]]),
+      resource = .s(meta[["resource"]]), tags = meta[["tags"]],
+      timestamp = .s(ts),
+      body = p$body, frontmatter = p$meta, parse_error = p$err,
+      links_raw = okf_extract_links(p$body),
+      wikilinks_raw = okf_extract_wikilinks(p$body),
+      content_hash = digest::digest(p$body, algo = "sha1", serialize = FALSE))
+  }
   known <- vapply(concepts, function(c) c$path, character(1))
   idx <- Filter(function(c) c$path == "index.md", concepts)
-  okf_version <- if (length(idx)) .s(idx[[1]]$frontmatter$okf_version) else NA_character_
+  imeta <- if (length(idx)) idx[[1]]$frontmatter else NULL
+  okf_version <- .s(imeta[["okf_version"]])
   if (is.null(bundle_id)) bundle_id <- digest::digest(root, algo = "sha1")
   list(bundle_id = bundle_id, root = root, okf_version = okf_version,
        source_kind = source_kind, concepts = concepts, known = known,
-       files = all_files, ignored = ignored)
+       files = all_files, ignored = ignored,
+       not_concepts = sort(not_concepts, method = "radix"),
+       dirs = .okf_dirs(all_files),
+       title = .s(imeta[["title"]]), description = .s(imeta[["description"]]),
+       license = .s(imeta[["license"]]),
+       root_fallback = .okf_root_fallback(okf_version))
 }
 
-# Path-valued frontmatter fields (SPEC 6.2): `resource`, `sources[].resource`,
-# `computation`, `executor.resource`, `attester.resource`. Fixed order, so the
-# edge list stays deterministic.
+# Path fields (SPEC 6.2): `resource`, `computation`, `executor.resource`,
+# `attester.resource`, `sources[].resource` and `superseded_by` (v0.3, SPEC
+# 5.4). Fixed order, so the edge list stays deterministic.
 .okf_fm_paths <- function(fm) {
   if (is.null(fm)) return(list())
   out <- list()
@@ -449,13 +617,16 @@ okf_read <- function(root, bundle_id = NULL, source_kind = "dir") {
   # reuse these key names with other shapes (the R_Files wiki writes
   # `sources: 3`), and `$` on an atomic vector is a hard error that would abort
   # the ingest of an entire bundle over one concept.
-  if (is.list(fm$executor)) push("executor", fm$executor[["resource"]])
-  if (is.list(fm$attester)) push("attester", fm$attester[["resource"]])
+  ex <- fm[["executor"]]; at <- fm[["attester"]]
+  if (is.list(ex)) push("executor", ex[["resource"]])
+  if (is.list(at)) push("attester", at[["resource"]])
   ss <- fm[["sources"]]
   if (is.list(ss)) {
     if (!is.null(ss[["resource"]])) ss <- list(ss)
     for (s in ss) if (is.list(s)) push("source", s[["resource"]])
   }
+  sup <- fm[["superseded_by"]]
+  if (!is.list(sup)) push("superseded_by", sup)
   out
 }
 
@@ -464,67 +635,85 @@ okf_read <- function(root, bundle_id = NULL, source_kind = "dir") {
 # whitespace, which is the only signal the spec gives.
 .okf_is_scope <- function(raw) grepl("[[:space:]]", raw)
 
-#' Resolve a path-valued frontmatter field to a bundle-relative path.
+#' Resolve a path field to a bundle-relative path.
 #'
-#' Applies the SPEC 6.2 reading first (a leading `/` is bundle-relative,
-#' otherwise the path is relative to the concept's own directory). If that
-#' finds nothing, falls back to interpreting the path against the bundle root.
-#' The fallback exists because the reference bundles write root-relative paths
-#' *without* the leading slash -- all 12 frontmatter paths in upstream's
-#' `acme_retail` resolve that way and none resolve the spec-literal way -- and
-#' a consumer is required to be permissive (SPEC 11).
+#' SPEC 6 first: a leading `/` is from the bundle root, anything else from the
+#' directory of the concept's own file. If that names nothing and `fallback` is
+#' set, the value is tried from the bundle root.
+#'
+#' The fallback is the v0.2 reading. Upstream's v0.2 reference bundles wrote
+#' root-relative paths *without* the leading slash (12 of 12 in `acme_retail`),
+#' so v0.3 keeps it for a bundle that declares `okf_version` 0.2 or earlier, or
+#' no version, and for no other (SPEC 6.2, 12.1). Pass
+#' `fallback = rd$root_fallback`.
 #'
 #' @param raw The field value as written.
 #' @param src_rel Bundle-relative path of the concept carrying the field.
 #' @param targets Character vector of candidate bundle-relative paths.
-#' @return A list with `path` (or `NA`) and `how` (`"spec"`, `"root"`, or `NA`).
+#' @param fallback Whether a value that does not resolve from its own file may
+#'   be tried from the bundle root.
+#' @param dirs Character vector of the bundle's directories; a path field may
+#'   name one.
+#' @return A list with `path` (or `NA`) and `how`: `"spec"`, `"root"`,
+#'   `"external"` (the value leaves the bundle root) or `NA` (it names nothing).
 #' @export
-okf_resolve_path <- function(raw, src_rel, targets) {
-  t <- sub("#.*$", "", raw)
-  d <- dirname(src_rel)
-  spec <- if (startsWith(t, "/")) .okf_norm(sub("^/", "", t))
-          else .okf_norm(if (d == ".") t else file.path(d, t))
-  if (spec %in% targets) return(list(path = spec, how = "spec"))
-  root <- .okf_norm(sub("^/", "", t))
-  if (root %in% targets) return(list(path = root, how = "root"))
+okf_resolve_path <- function(raw, src_rel, targets, fallback = TRUE,
+                             dirs = character(0)) {
+  found <- function(p) !is.na(p) && (p %in% targets || !nzchar(p) || p %in% dirs)
+  tp <- .okf_target_path(raw, src_rel)
+  if (tp$state == "self") return(list(path = NA_character_, how = NA_character_))
+  if (tp$state == "external") return(list(path = NA_character_, how = "external"))
+  if (found(tp$path)) return(list(path = tp$path, how = "spec"))
+  t <- .okf_unquote(sub("#.*$", "", raw))
+  if (isTRUE(fallback) && !startsWith(t, "/")) {
+    root <- .okf_norm(t)
+    if (found(root)) return(list(path = root, how = "root"))
+  }
   list(path = NA_character_, how = NA_character_)
 }
 
 #' Build the concept graph (resolved and broken links) for a bundle.
 #'
-#' Three edge sources, in this order: markdown `](path)` links (resolved by
-#' path), `[[wikilink]]` references (resolved by name: id / alias / title /
-#' stem), and the path-valued frontmatter fields of SPEC 6.2 -- `resource`,
-#' `sources[].resource`, `computation`, `executor.resource` and
-#' `attester.resource`. That last group carries the derivation and execution
-#' edges, which appear nowhere in the body: on upstream's `acme_retail` they
-#' are 12 edges against 30 body edges, and without them "what depends on this
-#' policy" is answerable only from the directory index.
+#' Three edge sources, in this order: markdown links, inline and
+#' reference-style (resolved by path), `[[wikilink]]` references (resolved by
+#' name: id / alias / title / stem), and the path fields of SPEC 6.2 --
+#' `resource`, `computation`, `executor.resource`, `attester.resource`,
+#' `sources[].resource` and `superseded_by`. That last group carries the
+#' derivation, execution and replacement edges, which appear nowhere in the
+#' body. Wikilinks are an okf extension -- SPEC 6.1 says they "are not links in
+#' OKF" -- and carry `kind = "wikilink"` so a consumer can leave them out.
 #'
-#' `target` says what the reference points at: `"concept"` (a markdown concept,
-#' the only case that forms a graph edge), `"file"` (a real non-concept file in
-#' the bundle, such as an attester `.py` -- present, so not broken), `"scope"`
-#' (a SPEC 5.1 scope descriptor, not a path at all), or `"missing"`.
+#' `target` says what the reference points at: `"concept"` (the only case that
+#' forms a graph edge), `"file"` (a real non-concept file in the bundle, such
+#' as an attester `.py` -- present, so not broken), `"dir"` (a directory of the
+#' bundle, which an index entry links to on purpose), `"scope"` (a SPEC 5.1
+#' scope descriptor, not a path at all), or `"missing"`. A bare `#fragment` and
+#' a target that leaves the bundle root produce no row.
 #'
 #' @param rd A bundle as returned by [okf_read()].
 #' @return A data.frame with `src_path`, `dst_raw`, `dst_path`, `resolved`,
-#'   `kind` (`body`/`wikilink`/`resource`/`source`/`computation`/`executor`/
-#'   `attester`) and `target`.
+#'   `kind` (`body`/`wikilink`/`resource`/`computation`/`executor`/`attester`/
+#'   `source`/`superseded_by`) and `target`.
 #' @export
 okf_links <- function(rd) {
-  rows <- list()
-  add_row <- function(src, raw, dst, kind, target) rows[[length(rows) + 1]] <<- data.frame(
-    src_path = src, dst_raw = raw, dst_path = dst, resolved = !is.na(dst),
-    kind = kind, target = target, stringsAsFactors = FALSE)
+  S <- character(0); R <- character(0); D <- character(0)
+  K <- character(0); T <- character(0)
+  add_row <- function(src, raw, dst, kind, target) {
+    n <- length(S) + 1L
+    S[n] <<- src; R[n] <<- raw; D[n] <<- dst; K[n] <<- kind; T[n] <<- target
+  }
   widx  <- .okf_wiki_index(rd$concepts)
   files <- if (is.null(rd$files)) rd$known else rd$files
+  dirs  <- if (is.null(rd$dirs)) character(0) else rd$dirs
   for (c in rd$concepts) {
     for (raw in c$links_raw) {
       if (.is_external(raw)) next
-      dst <- okf_resolve_link(raw, c$path, rd$known)
-      tgt <- if (!is.na(dst)) "concept"
-             else if (!is.na(okf_resolve_path(raw, c$path, files)$path)) "file" else "missing"
-      add_row(c$path, raw, dst, "body", tgt)
+      tp <- .okf_target_path(raw, c$path)
+      # A bare `#fragment` points at its own page, and a target that leaves the
+      # bundle root is external (SPEC 6): neither is an edge, neither is broken.
+      if (tp$state != "path") next
+      tgt <- .okf_classify(tp$path, rd$known, files, dirs)
+      add_row(c$path, raw, if (tgt == "concept") tp$path else NA_character_, "body", tgt)
     }
     for (raw in c$wikilinks_raw) {
       dst <- .okf_resolve_wiki(raw, widx, rd$known)
@@ -532,57 +721,71 @@ okf_links <- function(rd) {
     }
   }
   # Frontmatter edges are appended last, so body-link ordering is untouched.
+  fb <- .okf_fb(rd)
   for (c in rd$concepts) {
     for (fp in .okf_fm_paths(c$frontmatter)) {
       if (.is_external(fp$raw)) next
       if (fp$kind == "source" && .okf_is_scope(fp$raw)) {
         add_row(c$path, fp$raw, NA_character_, fp$kind, "scope"); next
       }
-      r <- okf_resolve_path(fp$raw, c$path, files)
+      r <- okf_resolve_path(fp$raw, c$path, files, fb, dirs)
+      if (identical(r$how, "external")) next
       if (is.na(r$path)) { add_row(c$path, fp$raw, NA_character_, fp$kind, "missing"); next }
-      is_concept <- r$path %in% rd$known
-      add_row(c$path, fp$raw, if (is_concept) r$path else NA_character_,
-              fp$kind, if (is_concept) "concept" else "file")
+      tgt <- .okf_classify(r$path, rd$known, files, dirs)
+      add_row(c$path, fp$raw, if (tgt == "concept") r$path else NA_character_, fp$kind, tgt)
     }
   }
-  if (!length(rows)) return(data.frame(src_path = character(), dst_raw = character(),
-    dst_path = character(), resolved = logical(), kind = character(),
-    target = character()))
-  do.call(rbind, rows)
+  data.frame(src_path = S, dst_raw = R, dst_path = D, resolved = !is.na(D),
+             kind = K, target = T, stringsAsFactors = FALSE)
 }
 
-#' Validate a bundle against the OKF v0.2 conformance rules (permissively).
+#' Validate a bundle against the OKF v0.3 conformance rules (permissively).
 #'
-#' Hard rules (severity `error`): parseable frontmatter, non-empty `type`. Soft
-#' findings (severity `warn`): missing recommended fields, non-ISO timestamps,
-#' broken links. Never rejects the bundle -- returns findings.
+#' Errors are exactly the conformance failures SPEC 11.1 names: a frontmatter
+#' block that is not a YAML mapping with unique keys (`frontmatter_unparseable`,
+#' `duplicate_key`), and a reserved file that breaks section 8 or 9
+#' (`index_frontmatter`, `log_frontmatter`, `log_heading_not_date`). Everything
+#' else is a warning or an info note: a `.md` file that is not a concept
+#' (`not_a_concept`), missing recommended fields, non-ISO timestamps, broken
+#' links, orphans. Never rejects the bundle -- returns findings.
 #'
 #' @param rd A bundle as returned by [okf_read()].
 #' @return A data.frame with `path`, `severity`, `rule`, `message`.
 #' @export
 okf_validate <- function(rd) {
-  rows <- list()
-  add <- function(path, sev, rule, msg)
-    rows[[length(rows) + 1]] <<- data.frame(path = path, severity = sev,
-      rule = rule, message = msg, stringsAsFactors = FALSE)
+  P <- character(0); S <- character(0); R <- character(0); M <- character(0)
+  add <- function(path, sev, rule, msg) {
+    n <- length(P) + 1L
+    P[n] <<- path; S[n] <<- sev; R[n] <<- rule; M[n] <<- msg
+  }
+  for (p in rd$not_concepts)
+    add(p, "warn", "not_a_concept", paste0(
+      "no frontmatter or no non-empty type, so not a concept (SPEC 3.2); ",
+      "skipped. List it in .okfignore to say so on purpose"))
   for (c in rd$concepts) {
-    if (c$reserved) next
+    if (c$reserved) { .okf_validate_reserved(c, add); next }
+    if (identical(c$parse_error, "duplicate_key")) {
+      add(c$path, "error", "duplicate_key",
+          "frontmatter repeats a key; keys must be unique (SPEC 4)"); next
+    }
     if (!is.na(c$parse_error)) { add(c$path, "error", "frontmatter_unparseable",
-      paste0("no parseable frontmatter (", c$parse_error, ")")); next }
-    if (is.na(c$type) || !nzchar(c$type))
-      add(c$path, "error", "missing_type", "frontmatter has no non-empty type")
+      paste0("frontmatter does not parse as a YAML mapping (", c$parse_error, ")")); next }
+    if (is.na(c$type))
+      add(c$path, "warn", "untyped_concept", paste0(
+        "no non-empty type; read as a concept only because untyped = keep ",
+        "(not a concept under SPEC 3.2)"))
     if (is.na(c$title))       add(c$path, "warn", "missing_title", "recommended field title absent")
     if (is.na(c$description)) add(c$path, "warn", "missing_description", "recommended field description absent")
     if (is.na(c$timestamp))   add(c$path, "warn", "missing_timestamp", "recommended field timestamp absent")
-    else if (!.okf_is_iso8601(c$timestamp))
+    else if (!.okf_ts_ok(c$timestamp))
       add(c$path, "warn", "timestamp_not_iso8601", paste("timestamp not ISO-8601:", c$timestamp))
   }
   lk <- okf_links(rd)
   if (nrow(lk)) for (i in seq_len(nrow(lk))) {
-    if (lk$target[i] %in% c("concept", "scope")) next
+    if (lk$target[i] %in% c("concept", "scope", "dir")) next
     if (lk$target[i] == "file") {
       # The target exists, it is simply not a concept (an attester .py, a
-      # computation .sql). SPEC 6.2 and 6.3 expect exactly this; not a defect.
+      # computation .sql, a README). SPEC 3.2 and 6.1 expect exactly this.
       add(lk$src_path[i], "info", "non_concept_target",
           paste("reference resolves to a non-concept file:", lk$dst_raw[i]))
     } else if (lk$kind[i] %in% c("body", "wikilink")) {
@@ -592,17 +795,18 @@ okf_validate <- function(rd) {
           paste0("unresolved ", lk$kind[i], " path: ", lk$dst_raw[i]))
     }
   }
-  # A frontmatter path that resolves only against the bundle root, though SPEC
-  # 6.2 reserves that meaning for a leading slash. Reported so a producer can
-  # fix it; consumed regardless, because a consumer must be permissive (SPEC 11).
+  # A path field that resolves only against the bundle root. Only a bundle that
+  # declares 0.2 or earlier (or nothing) gets here: SPEC 6.2 keeps that reading
+  # as a fallback for it, and a 0.3 bundle's bare path is simply missing.
   fpaths <- if (is.null(rd$files)) rd$known else rd$files
-  for (c in rd$concepts) for (fp in .okf_fm_paths(c$frontmatter)) {
+  dirs   <- if (is.null(rd$dirs)) character(0) else rd$dirs
+  if (.okf_fb(rd)) for (c in rd$concepts) for (fp in .okf_fm_paths(c$frontmatter)) {
     if (.is_external(fp$raw) || (fp$kind == "source" && .okf_is_scope(fp$raw))) next
     if (startsWith(fp$raw, "/")) next
-    if (identical(okf_resolve_path(fp$raw, c$path, fpaths)$how, "root"))
+    if (identical(okf_resolve_path(fp$raw, c$path, fpaths, TRUE, dirs)$how, "root"))
       add(c$path, "info", "path_root_relative",
-          paste0(fp$kind, " path resolves against the bundle root, not the concept ",
-                 "directory; SPEC 6.2 reserves that for a leading slash: ", fp$raw))
+          paste0(fp$kind, " path resolves only from the bundle root, through the ",
+                 "v0.2 fallback; write it as /", fp$raw, " (SPEC 6.2)"))
   }
   # orphan concepts (Karpathy-style lint): non-reserved, parseable, with no
   # inbound resolved link from anywhere (including index.md).
@@ -611,9 +815,36 @@ okf_validate <- function(rd) {
     if (c$reserved || !is.na(c$parse_error)) next
     if (!(c$path %in% inbound)) add(c$path, "warn", "orphan", "no inbound links (orphan concept)")
   }
-  if (!length(rows)) return(data.frame(path = character(), severity = character(),
-    rule = character(), message = character()))
-  do.call(rbind, rows)
+  data.frame(path = P, severity = S, rule = R, message = M, stringsAsFactors = FALSE)
+}
+
+# SPEC 11.1 rule 2: a reserved file agrees with section 8 or 9.
+.okf_validate_reserved <- function(c, add) {
+  has_fm <- !identical(c$parse_error, "no_frontmatter")
+  if (basename(c$path) == "index.md") {
+    if (grepl("/", c$path, fixed = TRUE)) {
+      if (has_fm) add(c$path, "error", "index_frontmatter",
+                      "an index.md below the bundle root has no frontmatter (SPEC 8)")
+    } else if (identical(c$parse_error, "duplicate_key")) {
+      add(c$path, "error", "duplicate_key",
+          "frontmatter repeats a key; keys must be unique (SPEC 4)")
+    } else if (!is.na(c$parse_error) && c$parse_error != "no_frontmatter") {
+      add(c$path, "error", "frontmatter_unparseable",
+          paste0("frontmatter does not parse as a YAML mapping (", c$parse_error, ")"))
+    }
+    return(invisible())
+  }
+  if (has_fm) add(c$path, "error", "log_frontmatter", "log.md has no frontmatter (SPEC 9)")
+  body <- .okf_mask_fences(c$body)
+  lines <- if (length(body) && !is.na(body) && nzchar(body))
+    strsplit(body, "\n", fixed = TRUE)[[1]] else character(0)
+  heads <- trimws(substring(lines[startsWith(lines, "## ")], 4L))
+  bad <- heads[!grepl("^\\d{4}-\\d{2}-\\d{2}$", heads)]
+  if (length(bad))
+    add(c$path, "error", "log_heading_not_date", sprintf(
+      "%d log.md date heading(s) are not YYYY-MM-DD (SPEC 9); first: %s",
+      length(bad), substr(bad[1], 1L, 60L)))
+  invisible()
 }
 
 .okf_source_kind <- function(source) {
@@ -710,19 +941,25 @@ okf_fetch <- function(source, subdir = NULL, branch = NULL) {
 #'   links and validation are always recomputed (they are graph-global). Falls
 #'   back to a full load if the bundle is not already present. The `summary`
 #'   then includes `changed`/`added`/`removed`/`cached` counts.
+#' @param untyped Passed to [okf_read()]: `"skip"` (OKF, the default) or
+#'   `"keep"` (read a file with no `type` as a concept anyway).
 #' @return A list with the open `con`, the `bundle_id`, and a `summary`
 #'   (counts, conformance, link totals). The caller owns/closes `con`.
 #' @export
 okf_ingest <- function(root, db_path = ":memory:", ingested_at = NULL,
                        bundle_id = NULL, source_kind = "dir",
-                       subdir = NULL, branch = NULL, incremental = FALSE) {
+                       subdir = NULL, branch = NULL, incremental = FALSE,
+                       untyped = c("skip", "keep")) {
+  untyped <- match.arg(untyped)
   if (is.character(root) && length(root) == 1L && !dir.exists(root)) {
     f <- okf_fetch(root, subdir = subdir, branch = branch)
     on.exit(f$cleanup(), add = TRUE)
-    rd <- okf_read(f$dir, bundle_id = bundle_id, source_kind = f$source_kind)
+    rd <- okf_read(f$dir, bundle_id = bundle_id, source_kind = f$source_kind,
+                   untyped = untyped)
   } else {
     rd <- if (is.list(root) && !is.null(root$concepts)) root
-          else okf_read(root, bundle_id = bundle_id, source_kind = source_kind)
+          else okf_read(root, bundle_id = bundle_id, source_kind = source_kind,
+                        untyped = untyped)
   }
   val <- okf_validate(rd)
   lk  <- okf_links(rd)
@@ -735,6 +972,9 @@ okf_ingest <- function(root, db_path = ":memory:", ingested_at = NULL,
   con <- DBI::dbConnect(duckdb::duckdb(), db_path)
   for (stmt in Filter(nzchar, trimws(strsplit(OKF_SCHEMA, ";")[[1]])))
     DBI::dbExecute(con, stmt)
+  # A catalog written before 0.14.0 has no bundle-metadata columns.
+  for (col in c("title", "description", "license"))
+    DBI::dbExecute(con, sprintf("ALTER TABLE okf_bundle ADD COLUMN IF NOT EXISTS %s TEXT", col))
 
   bid <- rd$bundle_id
   prior <- DBI::dbGetQuery(con, "SELECT path, content_hash FROM okf_concept WHERE bundle_id = ?",
@@ -789,7 +1029,9 @@ okf_ingest <- function(root, db_path = ":memory:", ingested_at = NULL,
     bundle_id = bid, root = rd$root, okf_version = rd$okf_version,
     source_kind = rd$source_kind, ingested_at = ingested_at,
     n_concepts = length(non_reserved), n_conformant = n_conf,
-    conformant = sum(val$severity == "error") == 0, stringsAsFactors = FALSE))
+    conformant = sum(val$severity == "error") == 0,
+    title = .s(rd$title), description = .s(rd$description), license = .s(rd$license),
+    stringsAsFactors = FALSE))
   DBI::dbExecute(con, "DELETE FROM okf_link WHERE bundle_id = ?", params = list(bid))
   DBI::dbExecute(con, "DELETE FROM okf_validation WHERE bundle_id = ?", params = list(bid))
   DBI::dbExecute(con, "DELETE FROM okf_source WHERE bundle_id = ?", params = list(bid))
@@ -816,13 +1058,17 @@ okf_ingest <- function(root, db_path = ":memory:", ingested_at = NULL,
     conformant = sum(val$severity == "error") == 0,
     errors = sum(val$severity == "error"), warnings = sum(val$severity == "warn"),
     links_total = nrow(lk),
-    links_broken = sum(lk$target == "missing")), inc_stats))
+    links_broken = sum(lk$target == "missing"),
+    not_concepts = length(rd$not_concepts)), inc_stats))
 }
 
 #' Query helpers over an ingested OKF catalog.
 #'
 #' @param con An open DuckDB connection to an okf catalog.
 #' @param term Search term for [okf_search()] (matched against concept bodies).
+#' @param current_only For [okf_search()]: apply the SPEC 5.4 filter to current
+#'   knowledge, leaving out deprecated concepts and concepts whose `status` is
+#'   outside the vocabulary.
 #' @return A data.frame: concepts ([okf_concepts]), link edges ([okf_graph_df]),
 #'   validation findings ([okf_findings]), or body matches ([okf_search]).
 #' @name okf_query
@@ -836,9 +1082,15 @@ okf_graph_df <- function(con) DBI::dbGetQuery(con, "SELECT * FROM okf_link")
 okf_findings <- function(con) DBI::dbGetQuery(con, "SELECT * FROM okf_validation ORDER BY severity, path")
 #' @rdname okf_query
 #' @export
-okf_search   <- function(con, term) DBI::dbGetQuery(con, sprintf(
-  "SELECT path, type, title FROM okf_concept WHERE body ILIKE '%%%s%%' ORDER BY path",
-  gsub("'", "''", term)))
+okf_search   <- function(con, term, current_only = FALSE) DBI::dbGetQuery(con, sprintf(
+  "SELECT path, type, title FROM okf_concept WHERE body ILIKE '%%%s%%'%s ORDER BY path",
+  gsub("'", "''", term),
+  if (isTRUE(current_only)) paste0(" AND NOT ", OKF_NOT_CURRENT_SQL) else ""))
+
+# What the SPEC 5.4 filter to current knowledge leaves out: a deprecated
+# concept, and a concept whose `status` is outside draft/stable/deprecated.
+OKF_NOT_CURRENT_SQL <- paste0("(status = 'deprecated' OR (status IS NULL AND ",
+                              "status_raw IS NOT NULL AND status_raw <> ''))")
 
 # ============================================================================
 # Embeddings / RAG layer (the "+queryable index" option). Pluggable embedder;
@@ -989,8 +1241,14 @@ okf_embed <- function(con, embedder = NULL, target_chars = 600L, incremental = F
 .okf_lifecycle_note <- function(row, now_i = NULL) {
   bits <- character(0)
   st <- row$status[1]
-  if (!is.na(st) && st == "deprecated")
-    bits <- c(bits, "DEPRECATED -- kept for links and history, not current (SPEC 5.4)")
+  sr <- if (is.null(row$status_raw)) NA_character_ else row$status_raw[1]
+  if (!is.na(st) && st == "deprecated") {
+    sup <- if (is.null(row$superseded_by)) NA_character_ else row$superseded_by[1]
+    bits <- c(bits, paste0("DEPRECATED -- kept for links and history, not current (SPEC 5.4)",
+                           if (!is.na(sup)) paste0("; superseded by ", sup) else ""))
+  } else if (is.na(st) && !is.na(sr) && nzchar(sr))
+    bits <- c(bits, paste0("status ", sr, " is outside draft/stable/deprecated, ",
+                           "so not current (SPEC 5.4)"))
   if (!is.na(st) && st == "draft")
     bits <- c(bits, "DRAFT -- not yet reviewed, possibly incomplete (SPEC 5.4)")
   sa <- row$stale_after[1]
@@ -1033,16 +1291,29 @@ okf_embed <- function(con, embedder = NULL, target_chars = 600L, incremental = F
 #'   state is annotated, never used to demote or drop a concept: SPEC 11 asks a
 #'   consumer to surface it, and a deprecated concept is still a real link
 #'   target.
+#' @param current_only Apply the SPEC 5.4 filter to current knowledge: a
+#'   concept that is deprecated, or whose `status` is outside the vocabulary, is
+#'   left out, and a deprecated concept that names a replacement with
+#'   `superseded_by` is swapped for it in place. Off by default: a deprecated
+#'   concept is still a real link target, and a bundle whose producer writes its
+#'   own status vocabulary would otherwise lose every page. The result then
+#'   lists what was `replaced` and `excluded`, so the filter is never silent.
 #' @return A list with `text` (the markdown blob), `included`/`omitted` concept
-#'   paths, `est_tokens`, and (for `query`) the `seeds` used.
+#'   paths, `est_tokens`, (for `query`) the `seeds` used, and (for
+#'   `current_only`) `replaced` and `excluded`.
 #' @export
 okf_context <- function(con, start = NULL, depth = 1L, max_tokens = 8000L,
                         include_index = TRUE, rank = c("bfs", "ppr"),
-                        query = NULL, now = NULL) {
+                        query = NULL, now = NULL, current_only = FALSE) {
   rank <- match.arg(rank)
   if (!is.null(query) && !is.null(start)) stop("give either start or query, not both")
   cps <- DBI::dbGetQuery(con, paste("SELECT path, reserved, title, body, status,",
-    "stale_after, trust_tier FROM okf_concept"))
+    "stale_after, trust_tier, status_raw FROM okf_concept"))
+  sup <- tryCatch(DBI::dbGetQuery(con, paste("SELECT src_path, dst_path FROM okf_link",
+    "WHERE resolved AND kind = 'superseded_by'")),
+    error = function(e) data.frame(src_path = character(), dst_path = character()))
+  sup <- sup[!duplicated(sup$src_path), , drop = FALSE]
+  cps$superseded_by <- sup$dst_path[match(cps$path, sup$src_path)]
   lks <- DBI::dbGetQuery(con, "SELECT src_path, dst_path FROM okf_link WHERE resolved")
   nonres <- cps$path[!as.logical(cps$reserved)]
 
@@ -1073,6 +1344,37 @@ okf_context <- function(con, start = NULL, depth = 1L, max_tokens = 8000L,
     }
   } else sel <- sort(nonres)
 
+  replaced <- list(); excluded <- character(0)
+  if (isTRUE(current_only)) {
+    row_of <- function(p) cps[match(p, cps$path), , drop = FALSE]
+    is_cur <- function(p) {
+      r <- row_of(p)
+      !((!is.na(r$status) && r$status == "deprecated") ||
+        (is.na(r$status) && !is.na(r$status_raw) && nzchar(r$status_raw)))
+    }
+    next_of <- function(p) {
+      r <- row_of(p)
+      if (!is.na(r$status) && r$status == "deprecated") r$superseded_by else NA_character_
+    }
+    kept <- character(0)
+    for (p in sel) {
+      q <- p
+      if (!is_cur(p)) {
+        q <- next_of(p); hops <- p
+        # Follow a chain of replacements, never around a cycle.
+        while (!is.na(q) && q %in% cps$path && !is_cur(q) && !(q %in% hops)) {
+          hops <- c(hops, q); q <- next_of(q)
+        }
+        if (is.na(q) || !(q %in% cps$path) || !is_cur(q) || as.logical(row_of(q)$reserved)) {
+          excluded <- c(excluded, p); next
+        }
+        replaced[[length(replaced) + 1L]] <- list(from = p, to = q)
+      }
+      if (!(q %in% kept)) kept <- c(kept, q)
+    }
+    sel <- kept
+  }
+
   est <- function(s) ceiling(nchar(s) / 4)
   root <- tryCatch(DBI::dbGetQuery(con, "SELECT root FROM okf_bundle LIMIT 1")$root,
                    error = function(e) "bundle")
@@ -1101,6 +1403,7 @@ okf_context <- function(con, start = NULL, depth = 1L, max_tokens = 8000L,
     if (add_sec(label, body)) inc <- c(inc, p) else omit <- c(omit, p)
   }
   res <- list(text = out, included = inc, omitted = omit, est_tokens = used)
+  if (isTRUE(current_only)) { res$replaced <- replaced; res$excluded <- excluded }
   if (!is.null(seeds_used)) res$seeds <- seeds_used$path
   res
 }

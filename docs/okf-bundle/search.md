@@ -2,8 +2,7 @@
 type: Reference
 title: Semantic search
 description: The optional embed/rag layer — vector search over concept bodies via a local, pluggable embedder.
-timestamp: 2026-06-23T00:00:00Z
-generated: { by: hand, at: 2026-06-23T00:00:00Z }
+generated: { by: "team:okf-ingest", at: "2026-11-30T00:00:00Z" }
 status: stable
 tags: [rag, embeddings, search]
 ---
@@ -21,3 +20,7 @@ the author wrote beats fuzzy vector matches, and `okf context` (index-first
 traversal) costs nothing. Reach for embed/rag on large or cross-corpus bases.
 Re-embedding is [incremental](incremental.md). Note this is the documented
 exception to [determinism](determinism.md): embedding output depends on the model.
+
+The plain substring search (`okf query --search`, `okf_search()`) takes the
+same current-knowledge filter as [context](context.md): with it, deprecated
+concepts and concepts with an unknown `status` are left out.
