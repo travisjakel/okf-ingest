@@ -1089,8 +1089,12 @@ okf_search   <- function(con, term, current_only = FALSE) DBI::dbGetQuery(con, s
 
 # What the SPEC 5.4 filter to current knowledge leaves out: a deprecated
 # concept, and a concept whose `status` is outside draft/stable/deprecated.
-OKF_NOT_CURRENT_SQL <- paste0("(status = 'deprecated' OR (status IS NULL AND ",
-                              "status_raw IS NOT NULL AND status_raw <> ''))")
+# Written with coalesce() on purpose. With a bare `status = 'deprecated'` the
+# predicate is NULL, not FALSE, for a concept that has no status, and `NOT NULL`
+# is NULL: the filter then drops every concept with no status at all, which is
+# most of them (0.14.0 did exactly that).
+OKF_NOT_CURRENT_SQL <- paste0("(coalesce(status, '') = 'deprecated' OR ",
+                              "(status IS NULL AND coalesce(status_raw, '') <> ''))")
 
 # ============================================================================
 # Embeddings / RAG layer (the "+queryable index" option). Pluggable embedder;

@@ -353,8 +353,10 @@ chk("v03.context.excluded", cx$excluded, unlist(rp$context_current_only$excluded
 chk("v03.context.n_included", length(cx$included), as.integer(rp$context_current_only$n_included))
 chk("v03.context.default_keeps_all",
     length(okf_context(r3v$con, max_tokens = 1e6)$included), as.integer(ex3$bundle$n_concepts))
-sc <- okf_search(r3v$con, "metric", current_only = TRUE)$path
-chk("v03.search.current_only", any(c("metrics/old.md", "status/unknown.md") %in% sc), FALSE)
+sco <- rp$search_current_only
+sc <- okf_search(r3v$con, sco$term, current_only = TRUE)$path
+chk("v03.search.current_only.excludes", intersect(unlist(sco$must_exclude), sc), character(0))
+chk("v03.search.current_only.includes", setdiff(unlist(sco$must_include), sc), character(0))
 chk("v03.search.default_finds_deprecated",
     "metrics/old.md" %in% okf_search(r3v$con, "Retired")$path, TRUE)
 DBI::dbDisconnect(r3v$con, shutdown = TRUE)

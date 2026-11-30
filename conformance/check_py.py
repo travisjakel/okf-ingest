@@ -327,9 +327,10 @@ check("v03.context.excluded", cx["excluded"], rp["context_current_only"]["exclud
 check("v03.context.n_included", len(cx["included"]), rp["context_current_only"]["n_included"])
 check("v03.context.default_keeps_all", len(okf.context(c3, max_tokens=10 ** 6)["included"]),
       exv["bundle"]["n_concepts"])
-check("v03.search.current_only",
-      [r[0] for r in okf.search(c3, "metric", current_only=True)
-       if r[0] in ("metrics/old.md", "status/unknown.md")], [])
+sco = rp["search_current_only"]
+got_sco = [r[0] for r in okf.search(c3, sco["term"], current_only=True)]
+check("v03.search.current_only.excludes", [p for p in sco["must_exclude"] if p in got_sco], [])
+check("v03.search.current_only.includes", [p for p in sco["must_include"] if p not in got_sco], [])
 check("v03.search.default_finds_deprecated",
       "metrics/old.md" in [r[0] for r in okf.search(c3, "Retired")], True)
 c3.close()

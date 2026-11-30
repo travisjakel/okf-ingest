@@ -1118,8 +1118,12 @@ def _ingest_bundle(b, db_path, ingested_at, incremental=False):
     return con, summary
 
 
-_NOT_CURRENT_SQL = ("(status = 'deprecated' OR (status IS NULL AND status_raw IS NOT NULL "
-                    "AND status_raw <> ''))")
+# Written with coalesce() on purpose. With a bare `status = 'deprecated'` the
+# predicate is NULL, not FALSE, for a concept that has no status, and
+# `NOT NULL` is NULL: the filter then drops every concept with no status at
+# all, which is most of them (0.14.0 did exactly that).
+_NOT_CURRENT_SQL = ("(coalesce(status, '') = 'deprecated' OR "
+                    "(status IS NULL AND coalesce(status_raw, '') <> ''))")
 
 
 def search(con, term: str, current_only: bool = False):

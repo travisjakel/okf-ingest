@@ -1,3 +1,15 @@
+# okf 0.14.1
+
+* **`okf_search(current_only = TRUE)` dropped every concept that has no
+  `status`.** The SQL predicate for "not current" compared `status =
+  'deprecated'` directly, which is NULL rather than FALSE when `status` is
+  missing, so `NOT` of it was NULL and the row was left out. Absent means
+  stable (SPEC 5.4), so those concepts are current. `okf_context(current_only
+  = TRUE)` was not affected: it does not go through SQL. 0.14.0 was on PyPI for
+  under an hour with this; the conformance fixture now asserts which concepts
+  the filter keeps, not only which it leaves out. Found by exercising the
+  published packages from a clean install.
+
 # okf 0.14.0
 
 OKF **v0.3**. The specification moved to

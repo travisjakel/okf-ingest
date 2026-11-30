@@ -365,6 +365,19 @@
         "status/unknown.md"
       ],
       "n_included": 16
+    },
+    "search_current_only": {
+      "_note": "search(term, current_only = TRUE). must_include holds concepts that carry NO status at all: absent means stable (SPEC 5.4), so the filter keeps them. 0.14.0 dropped them, because the SQL predicate was NULL rather than FALSE for a missing status and no test asserted that anything was kept. The search matches the body, so metrics/new.md (body: 'Current.') is not a hit for this term and is not listed.",
+      "term": "metric",
+      "must_include": [
+        "trust/mixed.md",
+        "shape/tags.md",
+        "links/wiki.md"
+      ],
+      "must_exclude": [
+        "metrics/old.md",
+        "status/unknown.md"
+      ]
     }
   }
 }

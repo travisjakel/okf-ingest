@@ -11,7 +11,7 @@ abstract: >-
 authors:
   - family-names: Jakel
     given-names: Travis S.
-version: 0.14.0
+version: 0.14.1
 license: Apache-2.0
 repository-code: "https://github.com/travisjakel/okf-ingest"
 url: "https://travisjakel.github.io/blog/"
